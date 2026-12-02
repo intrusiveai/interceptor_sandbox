@@ -15,6 +15,13 @@ the entire old publisher directory with the reviewed export, retaining local
 integration changes explicitly rather than silently overwriting them. Do not add
 a token that lets product workflows read the private releases repository.
 
+## Release notes
+
+Use [publishing release notes](../docs/release-notes.md) for the file format,
+`catalog prepare --notes`, the shell script's third argument, and the `notes_file`
+workflow input. Every new `release` publication requires notes; candidates may omit
+them. The publisher verifies notes in S3 and publicly before publishing the catalog.
+
 ## Dependencies and offline verification
 
 Linux GitHub runner, Bash, Go 1.26.5 (see `go.mod`), AWS CLI v2 with conditional
@@ -49,7 +56,7 @@ is `repository_id`, `repository_owner_id`, `environment`, `ref`, `workflow_ref`.
 Assume the configured role with audience `sts.amazonaws.com`, then:
 
 ```sh
-bash scripts/publish-catalog.sh /absolute/path/release-index-entry.json operator_sandbox
+bash scripts/publish-catalog.sh /absolute/path/release-index-entry.json operator_sandbox /absolute/path/release-notes.md
 # Or interceptor_sandbox / attack_harness, matching this repository.
 ```
 
@@ -67,7 +74,7 @@ unrelated relationships. Both use exact `major.minor.patch` versions without `v`
 ranges, suffixes, whitespace, or leading zeroes (maximum 128 characters).
 The contracts and product releases have independent versions.
 
-Each release job validates its own product. Interceptor-only executable and
+Each release job validates its own product. Interceptor-only executable, local API, and
 consumer-fixture tests belong to Interceptor; Operator's pin/metadata and
 integration tests belong to Operator. Do not transfer those checks into the other
 product's release gates or require its validation workflow. The shared publisher
@@ -75,8 +82,9 @@ suite exercises synthetic catalogs for all products without their source or
 release artifacts; it remains applicable to each publisher copy.
 
 Verify each value against the released artifact or verified build manifest.
-For Interceptor, `interceptor contract --json`, `interceptor version --json`, and
-release metadata must agree on one authoritative `interceptor_contract_version`.
+For Interceptor, `interceptor contract --json`, `interceptor version --json`,
+the local API response, and release metadata must agree on one authoritative
+`interceptor_contract_version`.
 Before candidate publication, verify both commands offline without Docker or a
 target on every packaged Linux/macOS CLI on compatible runners, and verify
 agreement with all packaged Linux companions. Retain evidence tied to archive
@@ -86,13 +94,17 @@ Update the contract and its version when supported capabilities, interfaces, or
 guarantees change; retain the version when that agreement is unchanged.
 
 Operator records its integration's single pinned Interceptor contract version.
-Campaign startup automatically queries the installed Interceptor's JSON version
-and requires exact equality before target operations. Missing, malformed,
-unreadable, or mismatched versions fail with an actionable error. There is no
-manual export step, full-contract capability comparison, range matching, fallback,
-or Internet catalog lookup at startup. Full export is for development/inspection
-and release verification. Environment capability and policy checks remain separate.
-The website's two indicators communicate release metadata, not runtime approval.
+Campaign startup sends `POST /v1/contract-version` with `{}` to the Interceptor
+API instance it will use. It reads `body.interceptor_contract_version` and requires
+exact equality with the pin before attachment or campaign target operations.
+Missing, malformed, unreadable, or mismatched versions, unavailable endpoints,
+and failed requests stop execution with an actionable error. There is no CLI
+invocation/fallback, range matching, negotiation, full-contract comparison, or
+Internet catalog lookup. The endpoint uses Interceptor's existing local listener,
+needs no session identifier or prior version, and is read-only. Sandbox creation
+by `interceptor run` stays unchanged. CLI version/export commands remain offline
+inspection and release-verification tools. Environment capability and policy
+checks remain separate. The website indicators communicate release metadata.
 
 Candidates use `["rc"]`; qualified releases use `["release"]`. Promotion of an existing version retains
 all artifact URLs, filenames, platforms, and digests, or the exact image reference

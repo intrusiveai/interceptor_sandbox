@@ -39,6 +39,9 @@ func MergeCatalogEntry(productID string, current, entryJSON []byte) ([]byte, err
 	if err := decode(entryJSON, &entry); err != nil {
 		return nil, fmt.Errorf("decode catalog entry: %w", err)
 	}
+	if slices.Contains(entry.Tags, "release") && entry.ReleaseNotes == nil {
+		return nil, errors.New("release publication requires release_notes; submit a UTF-8 notes file")
+	}
 	if product.UsesHarnessContract() && entry.ContractPackageVersion == "" {
 		return nil, errors.New("catalog publication requires contract_package_version from the released artifact")
 	}
@@ -58,6 +61,9 @@ func MergeCatalogEntry(productID string, current, entryJSON []byte) ([]byte, err
 		index.Releases = append([]Entry{entry}, index.Releases...)
 	} else {
 		existing := index.Releases[position]
+		if slices.Contains(existing.Tags, "release") && existing.ReleaseNotes != nil && (entry.ReleaseNotes == nil || *existing.ReleaseNotes != *entry.ReleaseNotes) {
+			return nil, errors.New("cannot replace or remove the notes of a published release")
+		}
 		for _, contract := range []struct {
 			name          string
 			before, after ContractVersion

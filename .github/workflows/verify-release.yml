@@ -26,6 +26,14 @@ jobs:
           persist-credentials: false
       - id: release
         run: python3 scripts/publish_release.py context
+      - name: Validate reviewed notes before candidate promotion
+        if: >-
+          github.event_name == 'pull_request' && github.event.action != 'closed' &&
+          github.event.pull_request.base.ref == 'main' &&
+          startsWith(github.event.pull_request.head.ref, 'candidate-v')
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: python3 scripts/publish_release.py validate-notes --version "$RELEASE_VERSION"
 
   verify:
     needs: context

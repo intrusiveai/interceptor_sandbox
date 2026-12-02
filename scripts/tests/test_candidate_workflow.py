@@ -1,6 +1,7 @@
 """Exercise candidate push -> rolling release -> merged PR promotion."""
 
 import copy
+import base64
 import hashlib
 import json
 import os
@@ -45,6 +46,7 @@ class GitHubFixture:
         self.tree_matches = True
         self.fail_upload = False
         self.calls = []
+        self.notes = b"# Interceptor release\n\nImproved application integration.\n"
 
     def release(self, tag):
         return copy.deepcopy(self.current)
@@ -72,6 +74,11 @@ class GitHubFixture:
 
     def api(self, path, method="GET", data=None, missing=False):
         self.calls.append((path, method, copy.deepcopy(data)))
+        if path.startswith("contents/release-notes/v" + self.version + ".md?ref="):
+            if self.notes is None:
+                return None
+            return {"type": "file", "encoding": "base64",
+                    "content": base64.b64encode(self.notes).decode()}
         if path == "git/ref/heads/" + self.branch:
             return {"object": {"sha": self.head}}
         if path == "git/ref/tags/v" + self.version:

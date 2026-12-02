@@ -1,3 +1,4 @@
+import hashlib
 import functools
 import http.server
 import json
@@ -67,10 +68,15 @@ class CatalogTests(unittest.TestCase):
                 "sha256": digest * 64}]
         return result
 
-    def publish(self, entry, success=True):
+    def publish(self, entry, success=True, notes=b"Changes for this release.\n"):
         path = self.path / "entry.json"
         path.write_text(json.dumps(entry))
-        result = subprocess.run(["bash", str(ROOT / "scripts/publish-catalog.sh"), str(path), self.product],
+        command = ["bash", str(ROOT / "scripts/publish-catalog.sh"), str(path), self.product]
+        if notes is not None:
+            notes_path = self.path / "notes.txt"
+            notes_path.write_bytes(notes)
+            command.append(str(notes_path))
+        result = subprocess.run(command,
                                 cwd=ROOT, env=self.env, capture_output=True, text=True)
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -119,6 +125,55 @@ class CatalogTests(unittest.TestCase):
         self.publish(dict(rebuilt, tags=["release"], contract_package_version="1.3.0"), success=False)
         self.publish(rebuilt, success=False)
         self.assertEqual(self.get(self.key), final)
+
+    def test_notes_required_and_verified_before_release_publication(self):
+        final = self.entry(tag="release")
+        for invalid in [None, b"", b" \n", b"bad\x00notes", b"\xff"]:
+            self.publish(final, notes=invalid, success=False)
+        self.assertEqual(list(self.bucket.rglob("*.txt")), [])
+        self.assertFalse((self.bucket / self.key).exists())
+        # Notes are optional while the candidate is being qualified.
+        self.publish(self.entry(), notes=None)
+        notes = "# Release notes\n\n- Fixed café handling.\n<script>literal text</script>\n".encode()
+        self.publish(final, notes=notes)
+        catalog = self.get(self.key)
+        note = json.loads(catalog)["releases"][0]["release_notes"]
+        digest = hashlib.sha256(notes).hexdigest()
+        self.assertEqual(note, {"url": f"/docs/release-notes/{self.product}/v1.0.0/{digest}.txt", "sha256": digest})
+        self.assertEqual(self.get(note["url"].lstrip("/")), notes)
+        self.publish(final, notes=notes)  # Existing immutable object is an identical-byte success.
+        self.assertEqual(self.get(self.key), catalog)
+        self.publish(final, notes=b"Changed final notes", success=False)
+        self.publish(final, notes=None, success=False)
+        self.assertEqual(self.get(self.key), catalog)
+
+    def test_notes_failures_do_not_publish_catalog(self):
+        notes = b"Reviewed notes"
+        digest = hashlib.sha256(notes).hexdigest()
+        key = f"docs/release-notes/{self.product}/v1.0.0/{digest}.txt"
+        self.env["TEST_NOTES_CONFLICT"] = "1"
+        result = self.publish(self.entry(tag="release"), notes=notes, success=False)
+        self.assertIn("all five attempts", result.stderr)
+        del self.env["TEST_NOTES_CONFLICT"]
+        self.assertFalse((self.bucket / self.key).exists())
+        # Even successful S3 upload must not expose an entry if public delivery fails.
+        self.env["RELEASE_ORIGIN"] = self.origin + "/missing"
+        self.publish(self.entry(tag="release"), notes=notes, success=False)
+        self.assertFalse((self.bucket / self.key).exists())
+        self.env["RELEASE_ORIGIN"] = self.origin
+        # A conflicting existing object must not be silently accepted or overwritten.
+        (self.bucket / key).write_bytes(b"wrong bytes")
+        self.publish(self.entry(tag="release"), notes=notes, success=False)
+        self.assertFalse((self.bucket / self.key).exists())
+        self.assertEqual((self.bucket / key).read_bytes(), b"wrong bytes")
+        # Matching bytes with an unsafe content type are not a valid retry.
+        (self.bucket / key).write_bytes(notes)
+        metadata = Path(self.env["TEST_METADATA"]) / hashlib.sha256(key.encode()).hexdigest()
+        headers = json.loads(metadata.read_text())
+        headers["ContentType"] = "text/html"
+        metadata.write_text(json.dumps(headers))
+        self.publish(self.entry(tag="release"), notes=notes, success=False)
+        self.assertFalse((self.bucket / self.key).exists())
 
     def test_interceptor_contract_lifecycle(self):
         if self.product == "attack_harness":

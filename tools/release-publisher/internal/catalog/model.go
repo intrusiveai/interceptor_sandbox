@@ -67,6 +67,7 @@ func (p Product) UsesInterceptorContract() bool {
 }
 
 type Entry struct {
+	ReleaseNotes               *ReleaseNotes   `json:"release_notes,omitempty"`
 	InterceptorContractVersion ContractVersion `json:"interceptor_contract_version,omitempty"`
 	ContractPackageVersion     ContractVersion `json:"contract_package_version,omitempty"`
 	Version                    string          `json:"version"`
@@ -117,6 +118,12 @@ func Validate(index Index, product Product) error {
 			return fmt.Errorf("duplicate release version %q", release.Version)
 		}
 		versions[release.Version] = struct{}{}
+		if release.ReleaseNotes != nil {
+			notes := release.ReleaseNotes
+			if !sha256Pattern.MatchString(notes.SHA256) || notes.URL != ReleaseNotesURL(product.ID, release.Version, notes.SHA256) || len(notes.URL) > 1024 {
+				return errors.New("release_notes must identify this product/version's notes with a matching SHA-256 URL")
+			}
+		}
 		if release.ContractPackageVersion != "" {
 			if !product.UsesHarnessContract() {
 				return errors.New("contract_package_version is only supported for Operator and Attack Harness")
