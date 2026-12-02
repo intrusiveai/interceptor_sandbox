@@ -1,4 +1,6 @@
 changelog:
+  exclude:
+    labels: [skip-release-notes]
   categories:
     - title: New features
       labels: [enhancement]

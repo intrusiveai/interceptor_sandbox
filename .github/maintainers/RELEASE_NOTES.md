@@ -11,7 +11,10 @@ Release-note preparation does not change the Operator contract.
    labels (`enhancement`, `bug`, and `dependencies`) already exist in this repo;
    apply them to merged PRs as appropriate. The catch-all category retains
    unlabeled changes for editorial review. Review breaking changes explicitly,
-   regardless of category. No broad label/author exclusions are configured.
+   regardless of category. Apply `skip-release-notes` only to PRs with no
+   user-facing changes, such as release-process-only updates; the generator
+   excludes that label. Do not use it for mixed PRs containing product changes.
+   When creating such a PR with `gh pr create`, pass `--label skip-release-notes`.
 2. Choose the previous **stable release tag**, not the newest candidate. For
    v0.1.6 the baseline is v0.1.5. Check it with `gh release view v0.1.5` and confirm
    it is not a draft or prerelease. Keep draft-generation evidence outside the

@@ -5,7 +5,9 @@
 <!-- Apply enhancement, bug, or dependencies labels where applicable for generated
 release-note drafts. For a candidate-to-main PR, review release-notes/v<version>.md
 from the built candidate. Include user-facing changes and upgrade actions; omit
-release-process-only details. See .github/maintainers/RELEASE_NOTES.md. -->
+release-process-only details. Label PRs that contain only internal/process changes
+skip-release-notes to exclude them from generated drafts; do not apply that label
+to mixed PRs with user-facing changes. See .github/maintainers/RELEASE_NOTES.md. -->
 
 ## Validation
 
