@@ -19,7 +19,9 @@ No workflow, checkout, site build, or deployment in the private releases reposit
 is involved.
 
 Wait for the candidate workflow to finish and complete QA against those exact
-downloaded artifacts before opening a pull request from
+downloaded artifacts. Prepare and review `release-notes/v1.2.3.md` using the
+[release-notes procedure](RELEASE_NOTES.md), and include it in the candidate
+before its final build. Then open a pull request from
 `candidate-v1.2.3` to `main`. Bring `main` into the candidate first so that the
 merge does not change its file tree. Merging the same-repository pull request
 promotes the existing GitHub release without rebuilding or moving its tag. It
@@ -28,6 +30,16 @@ which makes the version eligible for the public website listing. The reviewed
 candidate merge is Interceptor's production-promotion gate: reviewers must confirm
 QA of the current candidate, not merely passing build checks. Any candidate
 rebuild requires qualification of the replacement bytes before promotion.
+
+Candidates may omit notes. Stable promotion requires the nonempty UTF-8 notes
+file at the exact candidate source revision. The candidate-to-main PR checks
+the file before merge; promotion checks it again and displays its reviewed text
+in the GitHub release, with the existing provenance record in a hidden footer.
+The tagged catalog job snapshots those same bytes before AWS authentication and
+passes them to the local publisher. Public notes and their SHA-256 are generated
+by that publisher; never construct the notes URL by hand. Final notes cannot be
+replaced, and retries must reuse the same file. Changes to release automation
+alone need not appear in user-facing notes.
 
 The executable version is `1.2.3`; pre-release is a GitHub release status rather
 than a version suffix. The tag remains on the candidate source commit. Merge,
@@ -277,7 +289,11 @@ GitHub describes these controls in [ruleset setup](https://docs.github.com/en/re
    subject described in step 6. It must accept only this repository's numeric
    identity, the `production` environment, `v*` tags, the exact
    `.github/workflows/publish-catalog.yml` reference, and audience
-   `sts.amazonaws.com`. Keep its existing catalog-only permissions and role ARN.
+   `sts.amazonaws.com`. Keep its existing role ARN. The release-notes rollout must
+   also grant this role create-only access to its own
+   `docs/release-notes/interceptor_sandbox/*` prefix. The releases maintainers
+   deploy that IAM/bucket-policy and site update once; routine publication needs
+   no infrastructure or site deployment.
    This is a one-time IAM migration, not a routine release or site deployment.
    Obtain the deployed service values from that administrator.
    If you administer its initialized production Terraform checkout, run these
@@ -429,8 +445,10 @@ The parent release workflow uploads `release-index-entry.json`, dispatches
 resulting run, and waits for success. This dispatch stays in **this repository**;
 it runs at the release tag to satisfy the AWS trust policy. The tagged job
 independently rechecks the source, release state, artifact inventory, URLs, and
-digests and validates the catalog entry before acquiring AWS credentials. It
-then merges the entry using the committed local publisher. A dispatch
+digests, and snapshots reviewed stable notes from the tagged candidate source.
+It runs `catalog prepare --notes FILE` for stable entries (without `--notes` for
+candidates) before acquiring AWS credentials, then passes the same file as the
+third argument to `scripts/publish-catalog.sh`. A dispatch
 acknowledgement, skipped run, failed run, or timeout does not count as publication.
 
 The public `/docs/releases/interceptor_sandbox.json` catalog retains candidates
@@ -439,8 +457,12 @@ two entries labeled exactly `release` are displayed. The publisher merges one
 entry and refuses to demote or replace the artifacts of a final version. Never
 upload a locally reconstructed full catalog. The publisher uses conditional S3
 writes with bounded retries so a concurrent publication does not overwrite
-another writer's changes. It checks stored bytes and headers, invalidates only
-the catalog path, and verifies the public response.
+another writer's changes. It uploads notes first with `If-None-Match: *`, verifies
+their stored and public bytes and headers, then writes the catalog. It invalidates
+only the notes and catalog paths. Existing historical entries without notes remain
+valid; new stable publications require notes. A failed notes upload/public readback
+does not publish the catalog entry. An unreferenced notes object may remain after a
+later failure; retry with identical inputs.
 
 If GitHub publication succeeds but catalog publication fails, inspect the linked
 catalog run and correct that failure without rebuilding stable artifacts. Rerun
@@ -457,6 +479,12 @@ Use the tagged candidate commit, not the `main` merge commit. A stable retry
 revalidates the recorded promotion pull request and cannot revert the catalog to
 `rc`. Publication waits up to 30 minutes, including environment approval; a known
 run is cancelled on timeout. Confirm timed-out runs have stopped before retrying.
+For stable releases with notes, verify the catalog's `release_notes.sha256` and
+follow its URL to compare the delivered bytes with the reviewed file. The GitHub
+`release-index-entry.json` asset remains the artifact-derived input; the local
+publisher adds `release_notes` to the public catalog, not to that input asset.
+Do not retry an old stable tag with new publisher code or move its tag to retrofit
+notes; historical releases continue to use their tagged publication code.
 
 ## Failure behavior and local verification
 
@@ -522,8 +550,8 @@ The release workflow runs both cases against downloaded archives.
 
 ## Updating the local publisher
 
-`tools/release-publisher` is the complete catalog-only export from reviewed
-releases commit `c651c5fa47346f1ca02abe33791667f838b59e03`.
+`tools/release-publisher` is the complete catalog-and-notes export from reviewed
+releases commit `bc76ac0e749a04b0ed15c13f3904f6f0a2b73e7c`.
 `publisher-source.json` records the source revision and each file's SHA-256.
 The private module name is only a local Go import namespace; publication runs
 with `GOWORK=off`, `GOPROXY=off`, and `GOTOOLCHAIN=local` and fetches no private code.
@@ -531,7 +559,7 @@ The export includes its upstream reference documentation and workflow example;
 this file remains the repository-specific maintainer guide. Neither is included
 in the standard public documentation or release archives.
 
-1. Obtain a complete catalog-only export for `interceptor_sandbox` from an
+1. Obtain a complete catalog-and-notes export for `interceptor_sandbox` from an
    authorized releases maintainer at an explicitly reviewed commit. The
    maintainer runs `scripts/export-publisher.py --revision <full-commit-sha>
    --product interceptor_sandbox --output <new-directory>` in that checkout.
@@ -543,7 +571,9 @@ in the standard public documentation or release archives.
 3. Run `make test`. Go 1.26.5, Bash, jq, curl, and Python 3 are required locally;
    publication additionally needs AWS CLI v2 with conditional `put-object`.
 4. Review and commit the bundle, workflow, and any updated setup instructions.
-   Deliver them to both `main` and the next candidate before its tag is built.
+   Include them in the candidate before its publishing tag is built. An existing
+   dispatchable workflow on `main` can run the updated workflow at that tag;
+   the normal candidate-to-main merge delivers the changes to the default branch.
    Confirm live OIDC and public delivery using step 7; local tests alone cannot
    establish deployment readiness.
 

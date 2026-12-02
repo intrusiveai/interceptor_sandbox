@@ -13,6 +13,34 @@ func Run(arguments []string) error {
 		return errors.New("expected a command and subcommand")
 	}
 	switch arguments[0] + " " + arguments[1] {
+	case "catalog prepare":
+		set := flag.NewFlagSet("catalog prepare", flag.ContinueOnError)
+		product := set.String("product", "attack_harness", "catalog product")
+		entry := set.String("entry", "", "one product release entry")
+		notes := set.String("notes", "", "UTF-8 release notes file; required for release entries")
+		output := set.String("output", "", "prepared entry output")
+		if err := set.Parse(arguments[2:]); err != nil {
+			return err
+		}
+		if *entry == "" || *output == "" || set.NArg() != 0 {
+			return errors.New("catalog prepare requires --entry and --output")
+		}
+		raw, err := os.ReadFile(*entry)
+		if err != nil {
+			return err
+		}
+		var body []byte
+		if *notes != "" {
+			body, err = os.ReadFile(*notes)
+			if err != nil {
+				return err
+			}
+		}
+		prepared, err := catalog.PrepareEntry(*product, raw, body)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(*output, prepared, 0o644)
 	case "catalog merge":
 		set := flag.NewFlagSet("catalog merge", flag.ContinueOnError)
 		product := set.String("product", "attack_harness", "catalog product")

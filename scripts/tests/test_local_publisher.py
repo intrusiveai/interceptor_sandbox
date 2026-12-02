@@ -47,12 +47,15 @@ class LocalPublisherTest(unittest.TestCase):
         def dispatch_to_local_publisher(path, method="GET", data=None, missing=False):
             result = original_api(path, method, data, missing)
             if path.endswith("publish-catalog.yml/dispatches"):
-                publisher.publish(github.public_catalog)
+                notes = publisher.path / "workflow-notes.txt"
+                release.catalog_context(github, data["ref"], github.tag, notes)
+                publisher.publish(github.public_catalog, notes=notes.read_bytes() if notes.exists() else None)
             return result
 
         github.api = dispatch_to_local_publisher
         history = publisher.entry("v1.0.0", tag="release", digest="c")
         publisher.publish(history)
+        original_history = json.loads(publisher.get(publisher.key))["releases"][0]
         candidate.publish()
         release.sync_catalog(github, "v1.2.3", candidate_fixture.FIRST)
         first = json.loads(publisher.get(publisher.key))["releases"][0]
@@ -77,7 +80,11 @@ class LocalPublisherTest(unittest.TestCase):
         entries = json.loads(promoted)["releases"]
         self.assertEqual(entries[0]["tags"], ["release"])
         self.assertEqual(entries[0]["artifacts"], rebuilt["artifacts"])
-        self.assertEqual(entries[1], dict(history, latest=False))
+        self.assertEqual(entries[1], dict(original_history, latest=False))
+        digest = hashlib.sha256(github.notes).hexdigest()
+        self.assertEqual(entries[0]["release_notes"]["sha256"], digest)
+        self.assertEqual(publisher.get(entries[0]["release_notes"]["url"].lstrip("/")), github.notes)
+        self.assertEqual(github.current["body"].split(release.RECORD_FOOTER)[0].encode(), github.notes)
         self.assertEqual(github.tag, candidate_fixture.SECOND)
         self.assertEqual(archives, {name: data for name, data in github.uploaded.items()
                                     if name != release.CATALOG_ASSET})
@@ -95,8 +102,8 @@ class LocalPublisherTest(unittest.TestCase):
         self.assertEqual(manifest["product"], "interceptor_sandbox")
         self.assertFalse(manifest["working_tree"])
         self.assertEqual(manifest["source_revision"],
-                         "50b76488b2db02fc07acc9c601b682a861a658f7")
-        self.assertEqual(len(manifest["sha256"]), 11)
+                         "bc76ac0e749a04b0ed15c13f3904f6f0a2b73e7c")
+        self.assertEqual(len(manifest["sha256"]), 14)
         for name, digest in manifest["sha256"].items():
             self.assertEqual(hashlib.sha256((PUBLISHER / name).read_bytes()).hexdigest(),
                              digest, name)

@@ -7,6 +7,10 @@ on:
         description: One entry generated from published artifacts (rc or qualified release)
         required: true
         type: string
+      notes_file:
+        description: UTF-8 notes path in this product checkout (required for release entries)
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -40,6 +44,7 @@ jobs:
         env:
           ENTRY_JSON: ${{ inputs.entry_json }}
           PRODUCT: ${{ github.event.repository.name }}
+          NOTES_FILE: ${{ inputs.notes_file }}
           PRODUCT_REPOSITORY: ${{ github.repository }}
         run: |
           case "$PRODUCT_REPOSITORY" in
@@ -47,8 +52,18 @@ jobs:
             *) echo 'unexpected product repository' >&2; exit 1 ;;
           esac
           printf '%s\n' "$ENTRY_JSON" > "$RUNNER_TEMP/catalog-entry.json"
-          go run ./cmd/catalog-publisher catalog merge --product "$PRODUCT" \
-            --entry "$RUNNER_TEMP/catalog-entry.json" --output "$RUNNER_TEMP/validated-catalog.json"
+          notes_args=()
+          if [[ -n "$NOTES_FILE" ]]; then
+            notes_path="$(realpath -e -- "$GITHUB_WORKSPACE/$NOTES_FILE")"
+            case "$notes_path" in
+              "$GITHUB_WORKSPACE"/*) ;;
+              *) echo 'notes must be a file in the product checkout' >&2; exit 1 ;;
+            esac
+            cp "$notes_path" "$RUNNER_TEMP/release-notes.txt"
+            notes_args=(--notes "$RUNNER_TEMP/release-notes.txt")
+          fi
+          go run ./cmd/catalog-publisher catalog prepare --product "$PRODUCT" \
+            --entry "$RUNNER_TEMP/catalog-entry.json" "${notes_args[@]}" --output "$RUNNER_TEMP/validated-entry.json"
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.CATALOG_PUBLISHER_ROLE_ARN }}
@@ -57,4 +72,9 @@ jobs:
       - name: Publish and verify public delivery
         env:
           PRODUCT: ${{ github.event.repository.name }}
-        run: bash scripts/publish-catalog.sh "$RUNNER_TEMP/catalog-entry.json" "$PRODUCT"
+        run: |
+          notes_args=()
+          if [[ -f "$RUNNER_TEMP/release-notes.txt" ]]; then
+            notes_args=("$RUNNER_TEMP/release-notes.txt")
+          fi
+          bash scripts/publish-catalog.sh "$RUNNER_TEMP/catalog-entry.json" "$PRODUCT" "${notes_args[@]}"

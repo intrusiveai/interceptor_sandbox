@@ -2,6 +2,11 @@
 
 <!-- Describe the problem and resulting behavior. -->
 
+<!-- Apply enhancement, bug, or dependencies labels where applicable for generated
+release-note drafts. For a candidate-to-main PR, review release-notes/v<version>.md
+from the built candidate. Include user-facing changes and upgrade actions; omit
+release-process-only details. See .github/maintainers/RELEASE_NOTES.md. -->
+
 ## Validation
 
 <!-- State what was verified and any remaining validation gaps. -->

@@ -1,19 +1,22 @@
 {
   "product": "interceptor_sandbox",
   "source_repository": "intrusiveai-engineering/releases",
-  "source_revision": "50b76488b2db02fc07acc9c601b682a861a658f7",
+  "source_revision": "bc76ac0e749a04b0ed15c13f3904f6f0a2b73e7c",
   "working_tree": false,
   "sha256": {
     "cmd/catalog-publisher/main.go": "6615634b623aacc0fe6e7727eb5127fd277f93f653f14258b41d24049316053a",
+    "docs/release-notes.md": "4cbce127d7398009e9ce030fc1161a385edf9fd31a0e559f110c6a819e5e7a2c",
     "go.mod": "84f574162ff04d9baf2d2deb95678ac6497fcfa8892aab60d77ea6073f2b78f4",
-    "internal/catalog/merge.go": "ab5468d43ce274cf68ad2a60496460daea8639fd085c9dc433bef12e6f00b1d1",
-    "internal/catalog/merge_test.go": "a3ef32afe3ff6f5abdf243a9bfbfc4be4823aa639cfddffa007256a02fb80867",
-    "internal/catalog/model.go": "4e5ce1c5064cb484b53c3651fb576544d9002fd0724d38bd20ba77e391dde14b",
-    "internal/catalogcli/run.go": "d270766779ce1a47361967db2ed0b5626aae4bcb8549eb8ba6625e9d0f06cb26",
-    "publication/README.md": "3b1dad34a3d38d57c4036b813279925a2d825bf9929b84a3aecc2c76ca417e74",
-    "publication/examples/publish-catalog.yml": "1972deba6dc0866874b6f29c1951765274baa82f563bfe0fcdc91771e8dbed33",
-    "scripts/publish-catalog.sh": "1bc836caacef1622b9c64e72d584f86e3b588f5ffb37a71601e6f791c7198976",
-    "scripts/tests/fake_s3.py": "53c68942819c28490bd2b102b9c0d5fe9be350fc625518427c62c8e90a5a69be",
-    "scripts/tests/test_catalog.py": "8f533422227090ac980499e1f024dcfa85a7afacd333f652e92b73277c10c71a"
+    "internal/catalog/merge.go": "24b059e31be4418cabf16429bac7e2066d2cfbeac90a29da4755885b27ef10ad",
+    "internal/catalog/merge_test.go": "57d97f07a6f0a2c717b8748f93b4d0ad9f300cda4f95ec86ac59ddd0d0af4585",
+    "internal/catalog/model.go": "d57433e010317e44c153961cdd4fd44b15a94cde57e34e6ffe7084278bf533da",
+    "internal/catalog/notes.go": "769a67e79d23b2cf7db005fb3f4d891e62b46acefc9ed61ac5cb8c6ed0e8db90",
+    "internal/catalog/notes_test.go": "f83b0dcde22d04ae0c08f20883bf613e97a2c1c5fe6971c0bb15ff96d0757ed2",
+    "internal/catalogcli/run.go": "1989d57765a3f37828316d769a6f4f428707e3ce42b61a2ea95c1e0781f9964b",
+    "publication/README.md": "d58b1c577e63588859e3dc902d9685fd2a01151e71f53d6f478b3d36131892fa",
+    "publication/examples/publish-catalog.yml": "968a6ea93d77fb9de08cd3aebe9e320c7537b71c1f799ccfb3618774b9dc31eb",
+    "scripts/publish-catalog.sh": "f327efbd4f8dad4fe9b031518a42d970d507f146f686df4d2e2c9805e8a07cd0",
+    "scripts/tests/fake_s3.py": "8cd2f890dc4085ff5454d7bb2982d89962686e074ed5b8a2984cfcb1f3a15446",
+    "scripts/tests/test_catalog.py": "d0e02aefce46a6e7ea02fc5af574c98a55434c76c95a6c85abbb7c979ce2157d"
   }
 }

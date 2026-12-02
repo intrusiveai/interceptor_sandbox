@@ -38,6 +38,10 @@ if args[:2] == ["s3api", "list-objects-v2"]:
     else:
         print(json.dumps({"Contents": [{"Key": k} for k in keys]}))
 elif args[:2] == ["s3api", "put-object"]:
+    if key.startswith("docs/release-notes/"):
+        if os.environ.get("TEST_SITE_ROLE"): error("site role cannot overwrite notes")
+        assert opt("--if-none-match") == "*"
+        if os.environ.get("TEST_NOTES_CONFLICT"): error("ConditionalRequestConflict")
     if key in {f"docs/releases/{p}.json" for p in ["operator_sandbox", "attack_harness", "interceptor_sandbox"]}:
         if os.environ.get("TEST_SITE_ROLE"): error("site role cannot overwrite catalog")
         assert "--if-none-match" in args or "--if-match" in args
@@ -58,7 +62,7 @@ elif args[:2] == ["s3api", "get-object"]:
 elif args[:2] == ["s3api", "head-object"]:
     print(meta_path(key).read_text())
 elif args[:2] == ["s3api", "delete-object"]:
-    if key in {f"docs/releases/{p}.json" for p in ["operator_sandbox", "attack_harness", "interceptor_sandbox"]} or key.startswith("sha256/"):
+    if key in {f"docs/releases/{p}.json" for p in ["operator_sandbox", "attack_harness", "interceptor_sandbox"]} or key.startswith(("sha256/", "docs/release-notes/")):
         error("publisher cannot delete product data")
     path.unlink()
     print("{}")

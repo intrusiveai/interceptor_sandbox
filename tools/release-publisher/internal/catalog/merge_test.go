@@ -9,8 +9,8 @@ import (
 )
 
 func catalogEntry(version, tag, digest string) []byte {
-	return []byte(fmt.Sprintf(`{"contract_package_version":"1.3.0","version":%q,"latest":true,"image":%q,"tags":[%q],"digest":%q}`,
-		version, "ghcr.io/intrusiveai/attack_harness:"+version, tag, "sha256:"+strings.Repeat(digest, 64)))
+	return []byte(fmt.Sprintf(`{"contract_package_version":"1.3.0","version":%q,"latest":true,"image":%q,"tags":[%q],"digest":%q,"release_notes":{"url":%q,"sha256":%q}}`,
+		version, "ghcr.io/intrusiveai/attack_harness:"+version, tag, "sha256:"+strings.Repeat(digest, 64), ReleaseNotesURL("attack_harness", version, strings.Repeat("e", 64)), strings.Repeat("e", 64)))
 }
 
 func TestCatalogCandidatePromotionAndRetries(t *testing.T) {
@@ -81,7 +81,7 @@ func TestDownloadCatalogLifecycle(t *testing.T) {
 		t.Run(product, func(t *testing.T) {
 			entry := func(version, tag, digest string) []byte {
 				contract := catalogContractVersion(product)
-				raw, err := json.Marshal(Entry{InterceptorContractVersion: "2.0.0", ContractPackageVersion: contract, Version: version, Tags: []string{tag}, Artifacts: []Artifact{
+				raw, err := json.Marshal(Entry{InterceptorContractVersion: "2.0.0", ContractPackageVersion: contract, ReleaseNotes: &ReleaseNotes{URL: ReleaseNotesURL(product, version, strings.Repeat("e", 64)), SHA256: strings.Repeat("e", 64)}, Version: version, Tags: []string{tag}, Artifacts: []Artifact{
 					{Platform: "linux/amd64", Filename: "product.tar.gz", URL: "https://github.com/intrusiveai/" + product + "/releases/download/" + version + "/product.tar.gz", SHA256: strings.Repeat(digest, 64)},
 				}})
 				if err != nil {
@@ -147,7 +147,7 @@ func TestSharedContractPublication(t *testing.T) {
 	for _, product := range []string{"operator_sandbox", "attack_harness", "interceptor_sandbox"} {
 		t.Run(product, func(t *testing.T) {
 			entry := func(contract, tag, digest string) []byte {
-				e := Entry{Version: "v2.7.0", Tags: []string{tag}, ContractPackageVersion: ContractVersion(contract)}
+				e := Entry{ReleaseNotes: &ReleaseNotes{URL: ReleaseNotesURL(product, "v2.7.0", strings.Repeat("e", 64)), SHA256: strings.Repeat("e", 64)}, Version: "v2.7.0", Tags: []string{tag}, ContractPackageVersion: ContractVersion(contract)}
 				if product != "attack_harness" {
 					e.InterceptorContractVersion = "2.0.0"
 				}
@@ -249,7 +249,7 @@ func TestInterceptorContractPublication(t *testing.T) {
 	for _, product := range []string{"operator_sandbox", "interceptor_sandbox"} {
 		t.Run(product, func(t *testing.T) {
 			entry := func(version, tag, digest string) []byte {
-				e := Entry{Version: "v3.0.0", Tags: []string{tag}, InterceptorContractVersion: ContractVersion(version), ContractPackageVersion: catalogContractVersion(product), Artifacts: []Artifact{{Platform: "linux/amd64", Filename: "product.tar.gz", URL: "https://github.com/intrusiveai/" + product + "/releases/download/v3.0.0/product.tar.gz", SHA256: strings.Repeat(digest, 64)}}}
+				e := Entry{ReleaseNotes: &ReleaseNotes{URL: ReleaseNotesURL(product, "v3.0.0", strings.Repeat("e", 64)), SHA256: strings.Repeat("e", 64)}, Version: "v3.0.0", Tags: []string{tag}, InterceptorContractVersion: ContractVersion(version), ContractPackageVersion: catalogContractVersion(product), Artifacts: []Artifact{{Platform: "linux/amd64", Filename: "product.tar.gz", URL: "https://github.com/intrusiveai/" + product + "/releases/download/v3.0.0/product.tar.gz", SHA256: strings.Repeat(digest, 64)}}}
 				raw, err := json.Marshal(e)
 				if err != nil {
 					t.Fatal(err)
