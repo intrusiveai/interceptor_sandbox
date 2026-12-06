@@ -254,21 +254,60 @@ state are not snapshotted.
 
 ## Implemented MCP subset
 
-The MVP supports:
+The service speaks two MCP protocol generations on the same endpoint and keeps
+no connection state for either:
+
+- **Handshake protocol** (`2024-11-05`, `2025-03-26`, `2025-06-18` and
+  `2025-11-25`): `initialize`, `ping`, `tools/list`, `tools/call` and the
+  `notifications/initialized` notification.
+- **Protocol `2026-07-28`**: `server/discover`, `tools/list` and `tools/call`,
+  with no handshake. Each request carries its version and client details in
+  `params._meta` and the `MCP-Protocol-Version`, `Mcp-Method` and (for
+  `tools/call`) `Mcp-Name` headers.
+
+Current MCP SDKs send `server/discover` first and use `2026-07-28` when it
+succeeds. Older clients, or clients set to the legacy mode, use `initialize`.
+A `2026-07-28` request whose headers disagree with its body gets error
+-32020. A request for a version the service doesn't implement gets -32022,
+listing the supported version so the client can retry. On `2026-07-28` these
+errors use HTTP 400 and an unknown method uses HTTP 404. Handshake-protocol
+errors keep HTTP 200.
+
+`2026-07-28` results carry `resultType: "complete"`. The tool list and the
+discover result also carry `cacheScope: "private"` and `ttlMs: 0`, so clients
+don't cache them and every connection's tool discovery appears in the
+evidence. `ping` no longer exists in `2026-07-28`, so a `2026-07-28` ping is
+an unsupported method.
+
+Both generations support:
 
 - one HTTP endpoint with individual JSON-RPC 2.0 requests over `POST`;
-- the `initialize`, `ping`, `tools/list`, and `tools/call` methods;
-- the `notifications/initialized` notification;
-- initialization negotiation for protocol versions `2024-11-05`,
-  `2025-03-26`, `2025-06-18`, and `2025-11-25`;
-- stateless direct `tools/list` and `tools/call` requests;
 - complete JSON responses with MCP text and structured tool results; and
 - request bodies up to 1 MiB.
 
+### Evidence
+
+Each MCP exchange is recorded as an evidence event:
+
+| Event | Recorded when |
+| --- | --- |
+| `mcp_initialize` | a handshake client initializes (requested and negotiated protocol) |
+| `mcp_discover` | a client sends `server/discover`; `outcome` is `accepted` or `rejected` |
+| `mcp_tools_list`, `mcp_tool_call` | tools are listed or called; `protocol` names the version used |
+| `mcp_protocol_error` | a `2026-07-28` request has malformed `_meta` or mismatched headers |
+| `coverage_gap` | the request needs something the service doesn't implement |
+
+Version negotiation through `server/discover` is never a coverage gap. A tool
+request at a protocol version the service doesn't implement is a coverage
+gap. Handshake requests without an `MCP-Protocol-Version` header are recorded
+as `2025-03-26`, which is the version the MCP specification tells servers to
+assume in that case.
+
 The MVP does not support:
 
-- SSE or incremental streaming, HTTP `GET`, resumable streams, or MCP session
-  IDs;
+- SSE or incremental streaming, HTTP `GET`, resumable streams, MCP session
+  IDs, or `2026-07-28` `subscriptions/listen`;
+- `input_required` (multi-round) tool results;
 - batch JSON-RPC requests, tool-list pagination, or server-initiated messages;
 - resources, prompts, completions, sampling, roots, elicitation, subscriptions,
   or cancellation of an in-progress call;

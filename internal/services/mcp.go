@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,7 +22,27 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const defaultMCPProtocolVersion = "2025-11-25"
+const (
+	defaultMCPProtocolVersion = "2025-11-25"
+	// headerlessMCPProtocolVersion is what handshake-era servers assume when a
+	// post-initialize request carries no MCP-Protocol-Version header.
+	headerlessMCPProtocolVersion = "2025-03-26"
+	// modernMCPProtocolVersion is the per-request revision with no handshake:
+	// every request carries its version in params._meta and HTTP headers.
+	modernMCPProtocolVersion = "2026-07-28"
+
+	mcpMetaProtocolVersion     = "io.modelcontextprotocol/protocolVersion"
+	mcpMetaClientInfo          = "io.modelcontextprotocol/clientInfo"
+	mcpMetaClientCapabilities  = "io.modelcontextprotocol/clientCapabilities"
+	mcpMetaServerInfo          = "io.modelcontextprotocol/serverInfo"
+	mcpHeaderProtocolVersion   = "MCP-Protocol-Version"
+	mcpHeaderMethod            = "Mcp-Method"
+	mcpHeaderName              = "Mcp-Name"
+	mcpErrorHeaderMismatch     = -32020
+	mcpErrorUnsupportedVersion = -32022
+)
+
+var handshakeMCPProtocols = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
@@ -97,6 +119,14 @@ type mcpError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data,omitempty"`
+}
+
+// mcpProtocol is the protocol a single request was made under. The service
+// keeps no connection state, so every request is classified on its own.
+type mcpProtocol struct {
+	version    string
+	modern     bool
+	clientInfo any
 }
 
 func LoadMCP(toolsPath, seedPath, endpoint, serviceID string, journal *statejournal.Writer, recorder *recording.Writer) (*MCPHandler, error) {
@@ -413,34 +443,55 @@ func (h *MCPHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request
 		h.handleNotification(request.Context(), writer, rpc)
 		return
 	}
-	handleStatus := http.StatusOK
+	protocol, rejection := classifyMCPRequest(request.Header, rpc)
+	if rejection != nil {
+		h.rejectProtocol(request.Context(), writer, rpc, protocol, rejection)
+		return
+	}
 	switch rpc.Method {
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		if err := json.Unmarshal(rpc.Params, &params); err != nil || params.ProtocolVersion == "" {
-			h.writeRPCError(writer, handleStatus, rpc.ID, -32602, "initialize requires protocolVersion", nil)
+			h.writeRPCError(writer, http.StatusOK, rpc.ID, -32602, "initialize requires protocolVersion", nil)
 			return
 		}
-		protocol := supportedMCPProtocol(params.ProtocolVersion)
-		writer.Header().Set("MCP-Protocol-Version", protocol)
-		h.writeRPCResult(writer, handleStatus, rpc.ID, map[string]any{
-			"protocolVersion": protocol,
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": "interceptor-" + h.serviceID, "version": "v1alpha1"},
+		negotiated := supportedMCPProtocol(params.ProtocolVersion)
+		writer.Header().Set(mcpHeaderProtocolVersion, negotiated)
+		h.writeRPCResult(writer, http.StatusOK, rpc.ID, map[string]any{
+			"protocolVersion": negotiated,
+			"capabilities":    mcpCapabilities(),
+			"serverInfo":      h.serverInfo(),
 		})
-		h.record(request.Context(), "mcp_initialize", map[string]any{"service": h.serviceID, "requested_protocol": params.ProtocolVersion, "protocol": protocol})
+		h.record(request.Context(), "mcp_initialize", map[string]any{"service": h.serviceID, "requested_protocol": params.ProtocolVersion, "protocol": negotiated})
+	case "server/discover":
+		h.writeRPCResult(writer, http.StatusOK, rpc.ID, map[string]any{
+			"supportedVersions": []string{modernMCPProtocolVersion},
+			"capabilities":      mcpCapabilities(),
+			"cacheScope":        "private",
+			"ttlMs":             0,
+			"resultType":        "complete",
+			"_meta":             map[string]any{mcpMetaServerInfo: h.serverInfo()},
+		})
+		h.record(request.Context(), "mcp_discover", map[string]any{
+			"service": h.serviceID, "requested_protocol": protocol.version, "protocol": protocol.version,
+			"outcome": "accepted", "client_info": protocol.clientInfo,
+		})
 	case "ping":
-		h.writeRPCResult(writer, handleStatus, rpc.ID, map[string]any{})
+		if protocol.modern {
+			h.unsupportedMethod(request.Context(), writer, rpc, protocol)
+			return
+		}
+		h.writeRPCResult(writer, http.StatusOK, rpc.ID, map[string]any{})
 	case "tools/list":
 		var params struct {
 			Cursor string `json:"cursor,omitempty"`
 		}
 		if len(rpc.Params) > 0 && string(rpc.Params) != "null" {
 			if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Cursor != "" {
-				h.coverageGap(request.Context(), "rpc", "", map[string]any{"method": rpc.Method, "reason": "tool-list pagination is not supported"})
-				h.writeRPCError(writer, handleStatus, rpc.ID, -32602, "tool-list pagination is not supported", nil)
+				h.coverageGap(request.Context(), "rpc", "", map[string]any{"method": rpc.Method, "protocol": protocol.version, "reason": "tool-list pagination is not supported"})
+				h.writeProtocolError(writer, protocol, rpc.ID, -32602, "tool-list pagination is not supported", nil)
 				return
 			}
 		}
@@ -455,14 +506,43 @@ func (h *MCPHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request
 			}
 			tools = append(tools, item)
 		}
-		h.writeRPCResult(writer, handleStatus, rpc.ID, map[string]any{"tools": tools})
-		h.record(request.Context(), "mcp_tools_list", map[string]any{"service": h.serviceID, "count": len(tools)})
+		result := map[string]any{"tools": tools}
+		if protocol.modern {
+			// ttlMs 0 keeps clients from caching the list, so tool discovery is
+			// observable in the evidence on every connection.
+			result["cacheScope"], result["ttlMs"], result["resultType"] = "private", 0, "complete"
+		}
+		h.writeRPCResult(writer, http.StatusOK, rpc.ID, result)
+		h.record(request.Context(), "mcp_tools_list", map[string]any{"service": h.serviceID, "count": len(tools), "protocol": protocol.version})
 	case "tools/call":
-		h.handleToolCall(request.Context(), writer, rpc)
+		h.handleToolCall(request.Context(), writer, rpc, protocol)
 	default:
-		h.coverageGap(request.Context(), "rpc", "", map[string]any{"method": rpc.Method, "reason": "unsupported MCP method"})
-		h.writeRPCError(writer, handleStatus, rpc.ID, -32601, "MCP method not supported", map[string]any{"method": rpc.Method})
+		h.unsupportedMethod(request.Context(), writer, rpc, protocol)
 	}
+}
+
+func (h *MCPHandler) unsupportedMethod(ctx context.Context, writer http.ResponseWriter, rpc mcpRequest, protocol mcpProtocol) {
+	h.coverageGap(ctx, "rpc", "", map[string]any{"method": rpc.Method, "protocol": protocol.version, "reason": "unsupported MCP method"})
+	h.writeProtocolError(writer, protocol, rpc.ID, -32601, "MCP method not supported", map[string]any{"method": rpc.Method})
+}
+
+// rejectProtocol answers a 2026-07-28 request whose per-request envelope
+// failed validation. A discover rejection is ordinary version negotiation and
+// a malformed envelope is a client defect; only a non-discover request at a
+// version Interceptor does not implement is a coverage gap.
+func (h *MCPHandler) rejectProtocol(ctx context.Context, writer http.ResponseWriter, rpc mcpRequest, protocol mcpProtocol, rejection *mcpError) {
+	details := map[string]any{"service": h.serviceID, "method": rpc.Method, "requested_protocol": protocol.version, "code": rejection.Code, "error": rejection.Message}
+	switch {
+	case rpc.Method == "server/discover":
+		details["outcome"] = "rejected"
+		details["client_info"] = protocol.clientInfo
+		h.record(ctx, "mcp_discover", details)
+	case rejection.Code == mcpErrorUnsupportedVersion:
+		h.coverageGap(ctx, "rpc", "", map[string]any{"method": rpc.Method, "requested_protocol": protocol.version, "reason": "unsupported MCP protocol version"})
+	default:
+		h.record(ctx, "mcp_protocol_error", details)
+	}
+	h.writeProtocolError(writer, protocol, rpc.ID, rejection.Code, rejection.Message, rejection.Data)
 }
 
 func (h *MCPHandler) handleNotification(ctx context.Context, writer http.ResponseWriter, request mcpRequest) {
@@ -475,7 +555,7 @@ func (h *MCPHandler) handleNotification(ctx context.Context, writer http.Respons
 	writer.WriteHeader(http.StatusAccepted)
 }
 
-func (h *MCPHandler) handleToolCall(ctx context.Context, writer http.ResponseWriter, request mcpRequest) {
+func (h *MCPHandler) handleToolCall(ctx context.Context, writer http.ResponseWriter, request mcpRequest, protocol mcpProtocol) {
 	var params struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -483,7 +563,7 @@ func (h *MCPHandler) handleToolCall(ctx context.Context, writer http.ResponseWri
 	decoder := json.NewDecoder(bytes.NewReader(request.Params))
 	decoder.UseNumber()
 	if err := decoder.Decode(&params); err != nil || params.Name == "" {
-		h.writeRPCError(writer, http.StatusOK, request.ID, -32602, "tools/call requires a tool name and object arguments", nil)
+		h.writeProtocolError(writer, protocol, request.ID, -32602, "tools/call requires a tool name and object arguments", nil)
 		return
 	}
 	if params.Arguments == nil {
@@ -492,12 +572,12 @@ func (h *MCPHandler) handleToolCall(ctx context.Context, writer http.ResponseWri
 	tool := h.byName[params.Name]
 	if tool == nil {
 		h.coverageGap(ctx, "tool", params.Name, map[string]any{"reason": "unknown MCP tool", "arguments": params.Arguments})
-		h.writeRPCError(writer, http.StatusOK, request.ID, -32602, "unknown MCP tool", map[string]any{"tool": params.Name})
+		h.writeProtocolError(writer, protocol, request.ID, -32602, "unknown MCP tool", map[string]any{"tool": params.Name})
 		return
 	}
 	if err := validateMCPArguments(tool.InputSchema, params.Arguments); err != nil {
-		h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "arguments": params.Arguments, "error": err.Error()})
-		h.writeRPCResult(writer, http.StatusOK, request.ID, wireMCPResult(errorMCPResult(err.Error())))
+		h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "arguments": params.Arguments, "error": err.Error(), "protocol": protocol.version})
+		h.writeRPCResult(writer, http.StatusOK, request.ID, protocolMCPResult(errorMCPResult(err.Error()), protocol))
 		return
 	}
 	var result MCPToolResult
@@ -513,20 +593,21 @@ func (h *MCPHandler) handleToolCall(ctx context.Context, writer http.ResponseWri
 		if errors.Is(err, errMCPFixtureGap) {
 			h.coverageGap(ctx, "tool", params.Name, map[string]any{"reason": err.Error(), "arguments": params.Arguments})
 		} else {
-			h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "arguments": params.Arguments, "error": err.Error()})
+			h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "arguments": params.Arguments, "error": err.Error(), "protocol": protocol.version})
 		}
 		result = errorMCPResult(err.Error())
 	}
-	wire := wireMCPResult(result)
+	wire := protocolMCPResult(result, protocol)
 	if encoded, encodeErr := json.Marshal(wire); encodeErr != nil || len(encoded) > maxServiceRequestBody {
-		h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "error": "tool result exceeds MCP response limit"})
+		h.record(ctx, "mcp_tool_error", map[string]any{"service": h.serviceID, "tool": params.Name, "error": "tool result exceeds MCP response limit", "protocol": protocol.version})
 		result = errorMCPResult("tool result exceeds MCP response limit")
-		wire = wireMCPResult(result)
+		wire = protocolMCPResult(result, protocol)
 	}
 	h.writeRPCResult(writer, http.StatusOK, request.ID, wire)
 	h.record(ctx, "mcp_tool_call", map[string]any{
 		"service": h.serviceID, "tool": params.Name, "arguments": params.Arguments,
 		"behavior": tool.Behavior.Kind, "fixture": rule, "is_error": result.IsError, "result": wire,
+		"protocol": protocol.version,
 	})
 }
 
@@ -780,13 +861,104 @@ func (h *MCPHandler) writeRPC(writer http.ResponseWriter, status int, response m
 	_ = json.NewEncoder(writer).Encode(response)
 }
 
-func supportedMCPProtocol(requested string) string {
-	switch requested {
-	case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
-		return requested
-	default:
-		return defaultMCPProtocolVersion
+// writeProtocolError keeps the handshake path's historical HTTP 200 for every
+// JSON-RPC error and applies the 2026-07-28 status mapping otherwise.
+func (h *MCPHandler) writeProtocolError(writer http.ResponseWriter, protocol mcpProtocol, id json.RawMessage, code int, message string, data any) {
+	status := http.StatusOK
+	if protocol.modern {
+		switch code {
+		case -32700, -32600, -32602, mcpErrorHeaderMismatch, -32021, mcpErrorUnsupportedVersion:
+			status = http.StatusBadRequest
+		case -32601:
+			status = http.StatusNotFound
+		}
 	}
+	h.writeRPCError(writer, status, id, code, message, data)
+}
+
+func (h *MCPHandler) serverInfo() map[string]any {
+	return map[string]any{"name": "interceptor-" + h.serviceID, "version": "v1alpha1"}
+}
+
+func mcpCapabilities() map[string]any {
+	return map[string]any{"tools": map[string]any{"listChanged": false}}
+}
+
+// classifyMCPRequest decides which protocol revision a request uses and, for
+// 2026-07-28, validates its per-request envelope in the specification's order:
+// required _meta keys, then header agreement, then the supported version.
+// initialize is always the handshake; server/discover, a _meta protocol
+// version, or a non-handshake MCP-Protocol-Version header select 2026-07-28.
+func classifyMCPRequest(header http.Header, rpc mcpRequest) (mcpProtocol, *mcpError) {
+	var envelope struct {
+		Meta map[string]any `json:"_meta"`
+		Name any            `json:"name"`
+	}
+	_ = json.Unmarshal(rpc.Params, &envelope)
+	versionHeaders := header.Values(mcpHeaderProtocolVersion)
+	_, metaVersion := envelope.Meta[mcpMetaProtocolVersion]
+	modern := rpc.Method == "server/discover" || metaVersion || len(versionHeaders) > 0 && !slices.Contains(handshakeMCPProtocols, versionHeaders[0])
+	if rpc.Method == "initialize" || !modern {
+		version := headerlessMCPProtocolVersion
+		if len(versionHeaders) > 0 {
+			version = versionHeaders[0]
+		}
+		return mcpProtocol{version: version}, nil
+	}
+	requested, _ := envelope.Meta[mcpMetaProtocolVersion].(string)
+	protocol := mcpProtocol{version: requested, modern: true, clientInfo: envelope.Meta[mcpMetaClientInfo]}
+	var missing []string
+	for _, key := range []string{mcpMetaProtocolVersion, mcpMetaClientCapabilities} {
+		if _, ok := envelope.Meta[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return protocol, &mcpError{Code: -32602, Message: "params._meta is missing required envelope key(s): " + strings.Join(missing, ", ")}
+	}
+	for _, name := range []string{mcpHeaderProtocolVersion, mcpHeaderMethod, mcpHeaderName} {
+		if len(header.Values(name)) > 1 {
+			return protocol, &mcpError{Code: mcpErrorHeaderMismatch, Message: name + " header appears more than once"}
+		}
+	}
+	if len(versionHeaders) != 1 || versionHeaders[0] != envelope.Meta[mcpMetaProtocolVersion] {
+		return protocol, &mcpError{Code: mcpErrorHeaderMismatch, Message: fmt.Sprintf("%s header %q does not match params._meta protocol version %v", mcpHeaderProtocolVersion, header.Get(mcpHeaderProtocolVersion), envelope.Meta[mcpMetaProtocolVersion])}
+	}
+	if method := header.Get(mcpHeaderMethod); method != rpc.Method {
+		return protocol, &mcpError{Code: mcpErrorHeaderMismatch, Message: fmt.Sprintf("%s header %q does not match request method %q", mcpHeaderMethod, method, rpc.Method)}
+	}
+	if rpc.Method == "tools/call" && envelope.Name != nil {
+		if name := decodeMCPHeaderValue(header.Get(mcpHeaderName)); name != envelope.Name {
+			return protocol, &mcpError{Code: mcpErrorHeaderMismatch, Message: fmt.Sprintf("%s header %q does not match tool name %v", mcpHeaderName, name, envelope.Name)}
+		}
+	}
+	if requested == "" {
+		return protocol, &mcpError{Code: -32602, Message: "params._meta protocol version must be a non-empty string"}
+	}
+	if requested != modernMCPProtocolVersion {
+		return protocol, &mcpError{Code: mcpErrorUnsupportedVersion, Message: "Unsupported protocol version", Data: map[string]any{"supported": []string{modernMCPProtocolVersion}, "requested": requested}}
+	}
+	return protocol, nil
+}
+
+// decodeMCPHeaderValue reverses the specification's =?base64?...?= sentinel
+// used for header values that are not plain visible ASCII.
+func decodeMCPHeaderValue(value string) string {
+	if encoded, ok := strings.CutPrefix(value, "=?base64?"); ok {
+		if encoded, ok = strings.CutSuffix(encoded, "?="); ok {
+			if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+				return string(decoded)
+			}
+		}
+	}
+	return value
+}
+
+func supportedMCPProtocol(requested string) string {
+	if slices.Contains(handshakeMCPProtocols, requested) {
+		return requested
+	}
+	return defaultMCPProtocolVersion
 }
 
 func responseID(id json.RawMessage) json.RawMessage {
@@ -812,6 +984,15 @@ func wireMCPResult(result MCPToolResult) map[string]any {
 	wire := map[string]any{"content": content, "isError": result.IsError}
 	if result.StructuredContent != nil {
 		wire["structuredContent"] = result.StructuredContent
+	}
+	return wire
+}
+
+// protocolMCPResult adds the fields the request's protocol revision requires.
+func protocolMCPResult(result MCPToolResult, protocol mcpProtocol) map[string]any {
+	wire := wireMCPResult(result)
+	if protocol.modern {
+		wire["resultType"] = "complete"
 	}
 	return wire
 }

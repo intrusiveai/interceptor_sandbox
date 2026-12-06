@@ -1,6 +1,7 @@
 /bin/
 /dist/
 /.interceptor/
+/.cache/
 *.tmp
 *.test
 coverage.out
