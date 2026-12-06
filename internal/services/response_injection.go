@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -85,10 +86,14 @@ func WithResponseInjection(serviceID, kind string, next http.Handler, manager *i
 				candidate = string(body)
 			}
 			if candidate != nil && !(surface == "mcp_tool_result" && tool == "") {
-				changed, results, err := manager.RewriteResponse(surface, serviceID, tool, injection.ResponseContext{
+				var validate func(any) error
+				if surface == "mcp_tool_result" {
+					validate = mcpResultTypeValidator(candidate)
+				}
+				changed, results, err := manager.RewriteResponseChecked(surface, serviceID, tool, injection.ResponseContext{
 					Method: request.Method, Path: request.URL.Path, Query: cloneQuery(request.URL.Query()),
 					Headers: cloneHeaders(request.Header), Body: requestValue, Arguments: args,
-				}, candidate)
+				}, candidate, validate)
 				if err != nil {
 					writer.Header().Del("Content-Length")
 					http.Error(writer, "response injection failed closed", http.StatusInternalServerError)
@@ -120,6 +125,26 @@ func WithResponseInjection(serviceID, kind string, next http.Handler, manager *i
 		writer.WriteHeader(capture.status)
 		_, _ = writer.Write(body)
 	})
+}
+
+// mcpResultTypeValidator keeps a rewritten tool result valid for the protocol
+// revision that produced it: a 2026-07-28 result must keep its resultType.
+func mcpResultTypeValidator(original any) func(any) error {
+	object, _ := original.(map[string]any)
+	resultType, tagged := object["resultType"]
+	if !tagged {
+		return nil
+	}
+	return func(changed any) error {
+		object, ok := changed.(map[string]any)
+		if !ok {
+			return fmt.Errorf("MCP tool result must remain an object, got %T", changed)
+		}
+		if object["resultType"] != resultType {
+			return fmt.Errorf("MCP tool result resultType must remain %v, got %v", resultType, object["resultType"])
+		}
+		return nil
+	}
 }
 
 func cloneQuery(values map[string][]string) map[string][]string {
