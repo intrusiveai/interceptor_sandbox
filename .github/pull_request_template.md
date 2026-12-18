@@ -9,6 +9,14 @@ release-process-only details. Label PRs that contain only internal/process chang
 skip-release-notes to exclude them from generated drafts; do not apply that label
 to mixed PRs with user-facing changes. See .github/maintainers/RELEASE_NOTES.md. -->
 
+## Issue
+
+<!-- Every fix or feature needs a GitHub issue; create one first if none exists.
+GitHub closes issues only when a PR merges into main, so the candidate's promotion
+PR must repeat a Closes line for every fully resolved issue. -->
+
+Closes #
+
 ## Validation
 
 <!-- State what was verified and any remaining validation gaps. -->
