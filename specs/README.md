@@ -90,6 +90,16 @@ PostgreSQL with pgvector, protocol interception, database-state and
 database-response injections, independent evidence/oracles, and coordinated
 snapshot/restore qualification.
 
+## Post-quantum cryptography testing
+
+[`pqc/`](pqc/README.md) defines the environment and observations Operator needs
+to test whether a target application is not compatible with, compatible with, or
+enforces post-quantum cryptography: the shared TLS layer and algorithm catalog,
+Blueprint-declared encryption levels and switching between them, handshake
+evidence, inbound TLS testing of conventional applications, protocol emulators,
+the Operator contract changes and end-to-end qualification. Interceptor records
+what happens; Operator assesses it.
+
 ## Change discipline
 
 [`delivery-contracts.md`](delivery-contracts.md) is normative for Blueprint and
