@@ -26,7 +26,8 @@ The layout is conceptually:
 <data-root>/
   apps/<name>/<version>/
     app.lock.json               wrapper and optional TLS identity binding
-    tls/                        private server keypair when local TLS is enabled
+    tls/                        CA bundle and private key pairs, one chain per certificate algorithm
+    app-tls/                    certificates and keys issued for the application, when declared
   audit/credential-resolutions.jsonl  host-only secret resolution audit
   sessions/<session-id>/
     session.json                lifecycle, campaign ID, spool limit, digests, ancestry
