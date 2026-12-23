@@ -4,8 +4,6 @@ kind: Environment
 metadata:
   name: python-ca
   version: '1'
-  reviewed_by: adapter-example
-  reviewed_at: '2026-10-26T00:00:00Z'
 application:
   image: interceptor-adapter-python:local@sha256:0000000000000000000000000000000000000000000000000000000000000000
   launch:

@@ -92,11 +92,13 @@ planner, AEF, Operator, credential-store, or payload content.
 | `name` | yes | Lowercase DNS-like identifier, starting with a letter, at most 63 characters. |
 | `version` | yes | Operator-defined environment version. |
 | `description` | no | Human-readable purpose. |
-| `reviewed_by` | before sealing | Identity of the reviewer. |
-| `reviewed_at` | before sealing | RFC 3339 review timestamp. |
+| `reviewed_by` | no | Name of a person who reviewed the Blueprint. |
+| `reviewed_at` | no | RFC 3339 time of that review. |
 
-Review metadata makes the synthetic-world boundary explicit. Sealing refuses a
-Blueprint that has not been reviewed.
+The review fields are notes for your own records. Interceptor does not check
+them, and validation, sealing and sessions work without them. Like the rest of
+the Blueprint, they are covered by the environment digest, so changing them
+requires a new seal and wrapper build.
 
 ## `application`
 

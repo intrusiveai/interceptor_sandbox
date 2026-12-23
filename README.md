@@ -78,11 +78,9 @@ docker build -t interceptor-reference-agent:local examples/reference-agent
 docker image inspect --format '{{.Id}}' interceptor-reference-agent:local
 ```
 
-Edit `examples/reference-environment/environment.yaml`:
-
-- Set `application.image` to `interceptor-reference-agent:local@sha256:...`,
-  replacing the placeholder digest with the complete image ID printed above.
-- Set `reviewed_by` and `reviewed_at` to your reviewer name and review time.
+In `examples/reference-environment/environment.yaml`, set `application.image` to
+`interceptor-reference-agent:local@sha256:...`, replacing the placeholder digest
+with the complete image ID printed above.
 
 Validate the environment, seal its files, and build the sandbox wrapper:
 

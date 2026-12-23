@@ -221,7 +221,7 @@ interceptor app verify --environment ./environment
 The build records which exact application image and Sealed Environment were
 used. If either one changes, verification detects the mismatch and requires a
 new seal and build. This prevents a test from quietly running different code or
-environment data than the reviewer approved.
+environment data than was sealed.
 
 The wrapper image is the image used for sessions. You do not run it manually;
 `interceptor run` locates it through the recorded application lock and starts

@@ -25,7 +25,6 @@ Common causes:
 
 - the image has a changeable tag but is not locked to an exact fingerprint as
   `name@sha256:<digest>`;
-- `reviewed_by` or `reviewed_at` is missing;
 - `MODEL_BASE_URL` is present but is not a local-only HTTP address, or
   `application.interface.http.listen` is not a loopback `http` or `https` URL;
 - a `*_BASE_URL` hostname points somewhere other than a declared simulated

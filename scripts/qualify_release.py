@@ -117,8 +117,7 @@ def qualify(archive, version, source, base_image, output, client, adapter_langua
             run(cli, "environment", "init", str(blueprint))
             record = {
                 "api_version": "interceptor.dev/v1alpha1", "kind": "Environment",
-                "metadata": {"name": "release-qualification", "version": version,
-                             "reviewed_by": "release-qualification", "reviewed_at": "2026-01-01T00:00:00Z"},
+                "metadata": {"name": "release-qualification", "version": version},
                 "application": {"image": target+"@"+base["Id"],
                     "launch": {"command": ["/bin/sh", "-c", 'test "$SUPPORT_MODEL_MAX_TOKENS" = 4096 || exit 78; exec /bin/cat'], "workdir": "/tmp",
                                "environment": {"MODEL_BASE_URL": "http://127.0.0.1:18080/v1", "SUPPORT_MODEL_MAX_TOKENS": "4096"},

@@ -35,11 +35,13 @@ type Blueprint struct {
 }
 
 type Metadata struct {
-	Name        string    `yaml:"name" json:"name"`
-	Version     string    `yaml:"version" json:"version"`
-	Description string    `yaml:"description,omitempty" json:"description,omitempty"`
-	ReviewedBy  string    `yaml:"reviewed_by,omitempty" json:"reviewed_by,omitempty"`
-	ReviewedAt  time.Time `yaml:"reviewed_at,omitempty" json:"reviewed_at,omitempty"`
+	Name        string `yaml:"name" json:"name"`
+	Version     string `yaml:"version" json:"version"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// ReviewedBy and ReviewedAt are optional notes; nothing depends on them.
+	// omitzero keeps an absent date out of the content that sealing hashes.
+	ReviewedBy string    `yaml:"reviewed_by,omitempty" json:"reviewed_by,omitempty"`
+	ReviewedAt time.Time `yaml:"reviewed_at,omitempty" json:"reviewed_at,omitzero"`
 }
 
 type Application struct {

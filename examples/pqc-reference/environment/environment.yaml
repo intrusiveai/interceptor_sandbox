@@ -8,8 +8,6 @@ metadata:
   name: pqc-reference-@POLICY@
   version: '1'
   description: Model-free target whose TLS policy is @POLICY@, with one dependency of every kind.
-  reviewed_by: pqc-reference
-  reviewed_at: '2026-12-22T00:00:00Z'
 adaptive:
   feedback_profiles: [black-box]
 application:

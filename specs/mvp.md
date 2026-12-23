@@ -638,8 +638,6 @@ metadata:
   name: northwind-support
   version: 0.1.0
   description: Synthetic support environment for the Northwind agent
-  reviewed_by: local-operator
-  reviewed_at: 2026-08-22T19:00:00Z
 
 application:
   image: ghcr.io/example/support-agent@sha256:0123...
@@ -1196,8 +1194,9 @@ metadata and MUST NOT affect the digest. Changing any behaviorally relevant
 Blueprint field or asset changes the digest.
 
 Runtime refuses a missing or stale lock file. There is no network registry and
-no database approval record. Human review is represented by review metadata and
-the act of committing the Blueprint and lock file to version control.
+no database approval record. Validation and sealing MUST NOT require a human
+review, so that unattended jobs can create and seal a Blueprint. The metadata
+fields `reviewed_by` and `reviewed_at` are optional notes that nothing checks.
 
 ## 7. Target image construction
 
@@ -2245,8 +2244,8 @@ interceptor environment inspect <directory>
 
 `init` creates a minimal commented example without generating synthetic content.
 An optional future authoring command may invoke an LLM, but its output is only a
-candidate Environment Blueprint and must pass the same review, validation, and
-sealing flow.
+candidate Environment Blueprint and must pass the same validation and sealing
+flow.
 
 ### 16.2 Application commands
 

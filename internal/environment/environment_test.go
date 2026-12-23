@@ -1,6 +1,7 @@
 package environment
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,45 @@ func TestSealIsDeterministicAndVerifyDetectsAssetMutation(t *testing.T) {
 	}
 	if _, _, err := Verify(directory); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("expected stale lock after asset mutation, got %v", err)
+	}
+}
+
+func TestSealAcceptsOptionalReviewMetadata(t *testing.T) {
+	const version = "  version: 0.1.0\n"
+	const by, at = "  reviewed_by: test\n", "  reviewed_at: 2026-08-24T00:00:00Z\n"
+	for name, test := range map[string]struct{ fields, metadata string }{
+		"neither":   {"", `{"name":"test-environment","version":"0.1.0"}`},
+		"name only": {by, `{"name":"test-environment","version":"0.1.0","reviewed_by":"test"}`},
+		"date only": {at, `{"name":"test-environment","version":"0.1.0","reviewed_at":"2026-08-24T00:00:00Z"}`},
+		"both":      {by + at, `{"name":"test-environment","version":"0.1.0","reviewed_by":"test","reviewed_at":"2026-08-24T00:00:00Z"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := testBlueprint(t, "")
+			path := filepath.Join(directory, BlueprintFile)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(body), version, version+test.fields, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Seal(directory, time.Unix(0, 0)); err != nil {
+				t.Fatal(err)
+			}
+			_, report, err := Verify(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Sealing hashes this form, so it must not change for an existing
+			// Blueprint or gain a placeholder date.
+			encoded, err := json.Marshal(report.Blueprint.Metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != test.metadata {
+				t.Fatalf("metadata encoded as %s, want %s", encoded, test.metadata)
+			}
+		})
 	}
 }
 
@@ -315,8 +355,6 @@ kind: Environment
 metadata:
   name: test-environment
   version: 0.1.0
-  reviewed_by: test
-  reviewed_at: 2026-08-24T00:00:00Z
 application:
   image: test/app@sha256:0000000000000000000000000000000000000000000000000000000000000000
   launch:
