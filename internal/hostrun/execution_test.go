@@ -71,7 +71,7 @@ func TestExecutionFailureNotificationsAndPlannedStop(t *testing.T) {
 					if mode == "native-limit" {
 						<-releaseFault
 					}
-				}}, root, &environment.Blueprint{}, appimage.Lock{WrapperImage: "test:local"}, m, paths, nil)
+				}}, root, &environment.Blueprint{Application: environment.Application{Launch: environment.Launch{Environment: map[string]string{environment.ModelEndpointVariable: "http://127.0.0.1:18080/v1"}}}}, appimage.Lock{WrapperImage: "test:local"}, m, paths, nil)
 				done <- err
 			}()
 			for {

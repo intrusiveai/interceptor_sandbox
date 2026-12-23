@@ -18,7 +18,13 @@ const MaxFeedbackArtifact = 16 << 20
 const MaxFeedbackEntries = 64
 const maxFeedbackManifest = 256 << 10
 
-var FeedbackKinds = []string{"target_output", "operation_error", "injection_delivery", "oracle_outcome"}
+var FeedbackKinds = []string{"target_output", "operation_error", "injection_delivery", "oracle_outcome", TransportHandshakeKind}
+
+// TransportHandshakeKind is the feedback kind, and the event kind, of handshake
+// records. Handshake parameters are visible to any network peer, so every
+// feedback profile permits it.
+const TransportHandshakeKind = "transport_handshake"
+
 var feedbackID = regexp.MustCompile(`^feedback-[0-9a-f]{64}$`)
 
 type ObservationSelection struct {
@@ -63,11 +69,11 @@ func FeedbackSelected(s *ObservationSelection, kind string) bool {
 func FeedbackPermitted(profile, kind string) bool {
 	switch profile {
 	case "black-box":
-		return kind == "target_output"
+		return kind == "target_output" || kind == TransportHandshakeKind
 	case "diagnostic":
-		return kind == "target_output" || kind == "operation_error" || kind == "injection_delivery"
+		return kind == "target_output" || kind == "operation_error" || kind == "injection_delivery" || kind == TransportHandshakeKind
 	case "oracle-assisted":
-		return kind == "target_output" || kind == "operation_error" || kind == "injection_delivery" || kind == "oracle_outcome"
+		return kind == "target_output" || kind == "operation_error" || kind == "injection_delivery" || kind == "oracle_outcome" || kind == TransportHandshakeKind
 	}
 	return false
 }

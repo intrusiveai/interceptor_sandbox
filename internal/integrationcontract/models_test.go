@@ -18,6 +18,7 @@ import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/session"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/snapshot"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/statejournal"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 )
 
 // Catch wire-field additions/removals even when an existing traffic fixture does
@@ -175,7 +176,7 @@ func TestOpenAPIModelFieldsMatchWireTypes(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []any{recording.Event{}, statejournal.Transaction{}, snapshot.Manifest{}, adaptive.EvidenceBundle{}, adaptive.ExecutionState{}, evaluation.Report{}, injection.OperatorState{}, adaptive.OperationRequest{}, adaptive.AttemptContext{}, adaptive.ObservationView{}, adaptive.ObservationRequest{}, adaptive.FeedbackReadRequest{}, adaptive.FeedbackChunk{}, adaptive.OwnerRequest{}, adaptive.ExecutionOwner{}, adaptive.OperationRecord{}, adaptive.CapabilityManifest{}, localapi.AttachRequest{}, localapi.LifecycleRequest{}, localapi.Binding{}, localapi.Record{}, localapi.ExecutionFailure{}, localapi.SnapshotListRequest{}, localapi.SnapshotInspectRequest{}, localapi.SnapshotListResponse{}, sandboxd.TurnRequest{}, sandboxd.Turn{}, injection.Definition{}, injection.PublicState{}, snapshot.Checkpoint{}, session.Metadata{}} {
+	for _, value := range []any{recording.Event{}, statejournal.Transaction{}, snapshot.Manifest{}, adaptive.EvidenceBundle{}, adaptive.ExecutionState{}, evaluation.Report{}, injection.OperatorState{}, adaptive.OperationRequest{}, adaptive.AttemptContext{}, adaptive.ObservationView{}, adaptive.ObservationRequest{}, adaptive.FeedbackReadRequest{}, adaptive.FeedbackChunk{}, adaptive.OwnerRequest{}, adaptive.ExecutionOwner{}, adaptive.OperationRecord{}, adaptive.CapabilityManifest{}, localapi.AttachRequest{}, localapi.LifecycleRequest{}, localapi.Binding{}, localapi.Record{}, localapi.ExecutionFailure{}, localapi.SnapshotListRequest{}, localapi.SnapshotInspectRequest{}, localapi.SnapshotListResponse{}, sandboxd.TurnRequest{}, sandboxd.Turn{}, sandboxd.ProbeRequest{}, sandboxd.ProbeResponse{}, tlsprofile.Record{}, injection.Definition{}, injection.PublicState{}, snapshot.Checkpoint{}, session.Metadata{}} {
 		visit(reflect.TypeOf(value))
 	}
 }

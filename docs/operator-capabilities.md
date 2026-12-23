@@ -53,3 +53,43 @@ implemented codecs, not a promise about the host's selected provider. Runtime
 provider compatibility remains authoritative. Rebuild wrappers for updated
 capability manifests; the digest includes these fields. This surface does not
 require a service endpoint or tool registry.
+
+## Encryption levels and handshake evidence
+
+When `network.tls` is enabled, the native manifest describes what can be tested
+with encryption levels. Operator selects among these declared options and
+assesses the resulting handshake records. The manifest contains no assessment,
+expected result or statement about whether the application is compatible with
+or enforces post-quantum cryptography.
+
+- `network.transport` holds the TLS engine and version, the catalog of protocol
+  versions, key exchanges (with class and registry number), cipher suites and
+  certificate algorithms, `observe_only`, and `levels`: every level's full
+  definition with defaults written out. `observe_only` names what the engine
+  decides for itself: `tls13_cipher_suite` in both roles, and as a client also
+  `offered_key_shares` and `offered_signature_schemes`.
+- `listeners` lists each application TLS listener with its protocol, offered
+  ALPN and `encryption` (`levels`, `default`). It is omitted when there is none.
+- Each service with an encrypted path has `encryption`: `protocol`,
+  `encryption_start`, `levels`, `default` and `switchable`.
+- The `interceptor-transport` service (role `transport`) lists the switchable
+  service IDs as the keys of its `encryption` collection, with `level` as the
+  only mutable field. It is present only when a service is switchable.
+- HTTP operations list `path_parameters`, `query`, `request_headers` and
+  `response_headers` when declared.
+- `limits.maximum_probes` is present when a listener is declared;
+  `cross_vm_operations` includes `connection.probe`; `feedback.kinds` includes
+  `transport_handshake`.
+- Protocol emulators appear as services with their kind, role, transports and
+  `encryption`, and no injection surfaces.
+- A model-free environment omits the `model_response` and `model_tool_result`
+  surfaces and profiles.
+
+The manifest never contains listener addresses, the level a service is
+currently at, fixture contents, certificate fingerprints or key material. Every
+environment's manifest digest changes with this release, because the feedback
+kinds and the operation vocabulary each gained an entry; an environment that
+enables TLS also gains `network.transport`. Operator treats unknown
+native enumeration values as incompatibilities, so Operator and Interceptor MUST
+be updated together and saved capability exports re-exported. See
+[Post-quantum cryptography testing](pqc-testing.md).

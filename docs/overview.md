@@ -38,6 +38,17 @@ The project is intended for repeatable security experiments such as:
 - reproducing a result from a known logical state; and
 - collecting verifiable evidence without a database or hosted control plane.
 
+It can also show how an application's encrypted connections behave. A simulated
+service can be run at a declared *encryption level* (for example post-quantum
+key exchange only, classical TLS, an old TLS version, no encryption offered, or
+every handshake refused), and Interceptor can connect to the application's own
+TLS listeners at a declared level. Every connection attempt is recorded,
+including the ones that fail. Interceptor reports what happened and does not
+judge it: whether an application is compatible with, or enforces, post-quantum
+cryptography is assessed by Operator from those records. A target for this kind
+of test does not need to use a model. See
+[Post-quantum cryptography testing](pqc-testing.md).
+
 It is not an attack generator. The tester chooses the inputs, injected content,
 order of operations, and interpretation. It also does not isolate hostile native
 code as strongly as a separate virtual machine, and it cannot promise that a
@@ -58,7 +69,10 @@ Inside the container, the supervisor starts:
   local credentials;
 - endpoints that capture attempted data theft;
 - an optional authoritative DNS resolver and exact-host HTTP/HTTPS front doors;
-- a model proxy that understands the supported native application APIs; and
+- optional protocol emulators for MySQL, LDAP, Kafka, Redis, MongoDB, gRPC and
+  bare TLS endpoints;
+- a model proxy that understands the supported native application APIs, unless
+  the environment declares no model endpoint; and
 - private application and control bridge endpoints.
 
 The container has no general network. A host-side connector accepts only the
@@ -96,14 +110,23 @@ or a small external adapter. The application's model connection may use a
 supported non-streaming OpenAI, Azure OpenAI, Anthropic Messages,
 Gemini/Vertex, Bedrock Converse, or LiteLLM route; the selected host adapter
 must support the same native protocol.
+An environment whose application declares no `MODEL_BASE_URL` runs without a
+model: no model proxy or host connector is started and `interceptor run` takes
+no model options.
 Simulated services are
 `fixture_http`, `stateful_http`, and the non-streaming MCP subset provided by
 `mcp_http`; those services can optionally enforce synthetic agent or delegated
-user permissions. `http_sink` supports multiple static capture destinations and
+user permissions. The [protocol emulators](protocol-emulators.md) `tls_endpoint`,
+`grpc_fixture`, `mysql`, `ldap`, `kafka`, `redis` and `mongodb` cover enough of
+each protocol to connect, authenticate and complete simple operations; they are
+not complete servers and hold no durable state. `http_sink` supports multiple static capture destinations and
 explicitly enabled dynamic response endpoints for bounded C2 simulation.
 Declared hostnames may resolve through a recorded loopback DNS service with no
 upstream forwarding, and the same HTTP/MCP handlers may be exposed through a
-TLS 1.2+ hostname router using a build-generated sandbox CA.
+TLS 1.2+ hostname router using a build-generated sandbox CA. All TLS that
+Interceptor terminates for the application, or opens to it, uses the Go 1.27
+standard TLS implementation; the algorithms that cannot be tested with it are
+listed in the [PQC testing limits](pqc-testing.md#limits).
 Virtual time is fixed.
 Docker is the supported container runtime for the MVP.
 

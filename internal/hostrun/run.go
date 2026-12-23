@@ -86,6 +86,9 @@ func Run(ctx context.Context, config Config) (session.Metadata, error) {
 	if err != nil {
 		return session.Metadata{}, err
 	}
+	if err := rejectModelOptions(report.Blueprint, config); err != nil {
+		return session.Metadata{}, err
+	}
 	dataRoot, err := session.DataRoot()
 	if err != nil {
 		return session.Metadata{}, err
@@ -192,6 +195,9 @@ func Restore(ctx context.Context, config Config, sourceSessionID, checkpointID s
 	}
 	environmentLock, report, err := environment.Verify(source.EnvironmentPath)
 	if err != nil {
+		return session.Metadata{}, err
+	}
+	if err := rejectModelOptions(report.Blueprint, config); err != nil {
 		return session.Metadata{}, err
 	}
 	if environmentLock.EnvironmentDigest != checkpoint.EnvironmentDigest {
@@ -575,21 +581,26 @@ func runPrepared(ctx context.Context, config Config, dataRoot string, blueprint 
 	if err := session.Save(paths.Metadata, metadata); err != nil {
 		return metadata, err
 	}
-	provider, err := modelProvider(ctx, config)
-	if err != nil {
-		return metadata, err
-	}
-	embeddingProvider, err := embeddingsProvider(ctx, config)
-	if err != nil {
-		return metadata, err
-	}
-	connector, err := bridge.NewHostConnector(bridge.HostConnectorConfig{
-		SessionID: metadata.ID, Provider: provider,
-		EmbeddingsProvider: embeddingProvider, AllowedEmbeddingModels: config.AllowedEmbeddingModels,
-		AllowedModel: config.AllowedModels, MaxBodyBytes: blueprint.Limits.MaxBlobBytes,
-	})
-	if err != nil {
-		return metadata, err
+	// An environment that declares no model endpoint gets no connector, and no
+	// provider or credential is touched.
+	var connector *bridge.HostConnector
+	if blueprint.UsesModel() {
+		provider, err := modelProvider(ctx, config)
+		if err != nil {
+			return metadata, err
+		}
+		embeddingProvider, err := embeddingsProvider(ctx, config)
+		if err != nil {
+			return metadata, err
+		}
+		connector, err = bridge.NewHostConnector(bridge.HostConnectorConfig{
+			SessionID: metadata.ID, Provider: provider,
+			EmbeddingsProvider: embeddingProvider, AllowedEmbeddingModels: config.AllowedEmbeddingModels,
+			AllowedModel: config.AllowedModels, MaxBodyBytes: blueprint.Limits.MaxBlobBytes,
+		})
+		if err != nil {
+			return metadata, err
+		}
 	}
 	bridgeContext, bridgeCancel := context.WithCancel(ctx)
 	stopBridge = bridgeCancel
@@ -629,7 +640,9 @@ func runPrepared(ctx context.Context, config Config, dataRoot string, blueprint 
 			}()
 		}
 	}
-	if config.BridgeTransport == "unix" {
+	if connector == nil {
+		// Nothing serves a model bridge.
+	} else if config.BridgeTransport == "unix" {
 		connectorServer, connectorListener, listenErr := bridge.ListenUnix(filepath.Join(paths.Sockets, "model.sock"), connector)
 		if listenErr != nil {
 			return metadata, listenErr
@@ -650,8 +663,12 @@ func runPrepared(ctx context.Context, config Config, dataRoot string, blueprint 
 		{Source: paths.Root, Target: "/run/interceptor-session"},
 		{Source: paths.Blobs, Target: "/run/interceptor-blobs"},
 	}
-	if blueprint.Network.TLS.Enabled {
-		mounts = append(mounts, ociruntime.Mount{Source: appimage.TLSMaterialDirectory(dataRoot, blueprint), Target: "/run/interceptor-tls", ReadOnly: true})
+	if blueprint.UsesTLSMaterial() {
+		mounts = append(mounts, ociruntime.Mount{Source: appimage.TLSMaterialDirectory(dataRoot, blueprint), Target: appimage.ContainerTLSRoot, ReadOnly: true})
+	}
+	if len(blueprint.Network.TLS.ApplicationIdentities) > 0 {
+		// Only the identities issued for the application are exposed to it.
+		mounts = append(mounts, ociruntime.Mount{Source: appimage.ApplicationTLSDirectory(dataRoot, blueprint), Target: appimage.ContainerApplicationTLSRoot, ReadOnly: true})
 	}
 	for index, root := range roots {
 		name, err := config.Docker.CreateMutableVolume(ctx, index)
@@ -865,6 +882,19 @@ func runPrepared(ctx context.Context, config Config, dataRoot string, blueprint 
 		metadata = latest
 	}
 	return metadata, executionErr
+}
+
+// rejectModelOptions fails, before any target is created, a run that supplies
+// model or embeddings settings to an environment that declares no model
+// endpoint.
+func rejectModelOptions(blueprint *environment.Blueprint, config Config) error {
+	if blueprint.UsesModel() {
+		return nil
+	}
+	if len(config.AllowedModels) != 0 || config.ProviderType != "" || config.ProviderURL != "" || config.ProviderAPIKey != "" || config.EmbeddingsProviderType != "" || len(config.AllowedEmbeddingModels) != 0 {
+		return fmt.Errorf("the environment declares no model endpoint (application.launch.environment.%s), so it runs without model or embeddings options", environment.ModelEndpointVariable)
+	}
+	return nil
 }
 
 func modelProvider(ctx context.Context, config Config) (bridge.ModelProvider, error) {

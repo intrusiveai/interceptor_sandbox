@@ -133,21 +133,31 @@ Operator integrations use `/v1/lifecycle` `session.stop`, which enforces the rec
 | `attempt.register` | Native AttemptContext; matching envelope attempt ID, digest and campaign. |
 | `injection.arm` | Native `definition`, optional `eligible_turn`; matching registered attempt ID/digest. Injection ID must not already exist. |
 | `injection.delete` | Existing `injection_id` in this campaign session, including restored state. |
-| `application.invoke` | Native TurnRequest; matching registered attempt ID/digest and payload. |
+| `application.invoke` | Native TurnRequest; matching registered attempt ID/digest and payload. Optional `path_parameters`, `query` and `connection: {"level": "..."}`; an `https` interface's result includes the `connection` handshake record. |
+| `connection.probe` | `listener` (`interface` or an `application.listeners` ID) and optional `level`; matching registered attempt ID/digest. Performs one handshake with no application data and returns `record`, `probes_consumed` and `maximum_probes`. Consumes no turn. Errors `invalid_connection_probe` and `probe_limit`. |
 | `observation.read` | `turn_id` for exact invocation (optional only when unambiguous), or `receipt_id` for a fixed view; matching envelope attempt ID/digest. |
 | `observation.content.read` | `receipt_id`, `entry_id`, byte `offset`, `max_bytes` (1–262,144); bounded bytes from the fixed permitted view. |
-| `operation.status` | Exactly one of `receipt_id` (native application turn) or `operation_id` (durable mutation record). |
+| `operation.status` | Exactly one of `receipt_id` (native application turn) or `operation_id` (durable mutation record, including a recorded probe result). |
 | `snapshot.create` | Optional `label` and `description` (UTF-8, at most 4,096 bytes); optional `maximum_committed_bytes` tightens the native remaining byte allowance. Supervisor records campaign ID from the request/session. Operator supplies its remaining campaign allowance; omission uses native limits and zero is exhausted. Response includes that hash-covered metadata. |
 | `session.stop` | `{}`; requires the bind-time target-stop opt-in and closes admission. |
 
 Mutations other than closure require `expected_session_revision` to match at
 dispatch. A different campaign or closed execution cannot register artifacts or attempts, arm
-injections, invoke the application or create snapshots. Read-only reporting,
+injections, invoke the application, probe a listener or create snapshots. Read-only reporting,
 campaign-scoped injection deletion and explicitly permitted stop remain available
 under the same campaign. Deletion does not undo prior fidelity/application
 effects. Do not restart stopped targets for cleanup.
 
-Native attempt/artifact registry ceilings, turn/time limits and consumed snapshot
+A service's encryption level is switched with `injection.arm`: an
+`environment_state` injection on service `interceptor-transport`, collection
+`encryption`, keyed by the target service ID. There is no separate operation.
+`connection.probe` follows the same envelope, idempotency, operation-record,
+deadline and revision rules as `application.invoke`. Its consumed count
+(`consumed.probes` in session metadata) is stored with the other consumed
+budgets, so a restored session continues from the snapshot's count. See
+[Post-quantum cryptography testing](pqc-testing.md).
+
+Native attempt/artifact registry ceilings, turn/time limits, probe counts and consumed snapshot
 counts/bytes are session-owned. Mutation dispatch is serialized in the session supervisor.
 Operator additionally retains cumulative campaign accounting across restored sessions.
 The native snapshot-byte ceiling is `min(max_blob_bytes * max_snapshots, 16 TiB)`;

@@ -197,7 +197,7 @@ func (s *Server) feedbackView(ctx context.Context, r adaptive.OperationRequest, 
 	}
 	if err != nil || v.ThroughEventSeq == 0 || s.evidenceError() != nil || turn.EvidencePartial {
 		v.CollectionState = "partial"
-		for _, kind := range []string{"injection_delivery", "oracle_outcome"} {
+		for _, kind := range []string{"injection_delivery", "oracle_outcome", adaptive.TransportHandshakeKind} {
 			if selected(kind) {
 				c := category(kind)
 				c.State, c.Reason = "unavailable", "recording_boundary_unavailable"
@@ -206,6 +206,7 @@ func (s *Server) feedbackView(ctx context.Context, r adaptive.OperationRequest, 
 	} else {
 		// Exclude later work; never re-evaluate mutable target state for an old turn.
 		attributed := []recording.Event{}
+		handshakes := []json.RawMessage{}
 		deliveries := map[string][]map[string]any{}
 		for _, e := range events {
 			if e.Seq > v.ThroughEventSeq {
@@ -231,6 +232,9 @@ func (s *Server) feedbackView(ctx context.Context, r adaptive.OperationRequest, 
 				continue
 			}
 			attributed = append(attributed, e)
+			if e.Kind == adaptive.TransportHandshakeKind && e.TurnID == turn.ID {
+				handshakes = append(handshakes, e.Semantic)
+			}
 			if e.InjectionID != "" && e.AttemptID == a.AttemptID && selected("injection_delivery") {
 				disposition := ""
 				switch e.Kind {
@@ -257,6 +261,12 @@ func (s *Server) feedbackView(ctx context.Context, r adaptive.OperationRequest, 
 					deliveries[e.InjectionID] = append(deliveries[e.InjectionID], fact)
 				}
 			}
+		}
+		// One entry holds every handshake record attributed to the turn. The
+		// records are reported as observed; nothing here interprets them.
+		if len(handshakes) > 0 {
+			content, _ := json.Marshal(handshakes)
+			add(adaptive.TransportHandshakeKind, "interceptor", "recorded-attributed-fact", "application/json", content, nil)
 		}
 		ids := []string{}
 		for id := range deliveries {

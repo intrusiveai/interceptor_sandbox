@@ -61,7 +61,7 @@ Before attaching a campaign, an integration calls `POST /v1/contract-version`
 with `{}` on the same Interceptor API instance it will use for execution:
 
 ```json
-{"status":200,"body":{"interceptor_contract_version":"0.4.0","interceptor_contract_sha256":"<64 lowercase hexadecimal digits>"},"session_revision":0}
+{"status":200,"body":{"interceptor_contract_version":"0.6.0","interceptor_contract_sha256":"<64 lowercase hexadecimal digits>"},"session_revision":0}
 ```
 
 This endpoint returns the service's embedded API contract version and SHA-256. It
@@ -188,6 +188,44 @@ target. The subsequent native close acknowledgement must confirm planned
 controller closure, not an earlier fault closure. Rejection never starts a new
 session or advances the run revision. These checks live in the existing Interceptor
 process; they introduce no separate lifecycle service or recovery mechanism.
+
+## Encryption levels, probes and handshake records
+
+Contract `0.6.0` adds the interactions Operator uses for
+[post-quantum cryptography testing](pqc-testing.md). Interceptor tells Operator
+what can be tested, applies the level Operator selects, and returns what
+happened as handshake records. Operator decides what the records mean; no
+response states a PQC conclusion.
+
+| Interaction | Change |
+| --- | --- |
+| `capabilities.read` and attach | `network.transport` (the TLS catalog, what can only be observed, and every level's full definition), `listeners`, an `encryption` object on each service with an encrypted path, the `interceptor-transport` service, per-operation request shapes, `limits.maximum_probes`, the feedback kind `transport_handshake`, and the service kinds `tls_endpoint`, `grpc_fixture`, `mysql`, `ldap`, `kafka`, `redis` and `mongodb`. A model-free environment omits the model injection surfaces and profiles. |
+| `injection.arm` | No schema change. An `environment_state` injection on service `interceptor-transport`, collection `encryption`, key the target service ID, placement `replace` at `/level`, payload one of that service's levels as a JSON string, switches the service. Rejections use `invalid_injection`. |
+| `application.invoke` | Optional `path_parameters`, `query` and `connection: {"level": "..."}` inputs; the result gains `connection` (the handshake record) and the operation's declared response headers. |
+| `connection.probe` | New operation: body `{"listener": "...", "level": "..."}`, result `{"record": {...}, "probes_consumed": n, "maximum_probes": m}`. Errors `invalid_connection_probe` and `probe_limit`. |
+| `operation.status` | Returns a recorded probe result. |
+| `observation.read` | New feedback kind and category `transport_handshake`. |
+| `/v1/evidence` | New `transport_handshake` events and the client-hello blobs they reference. |
+
+Guarantees Operator can rely on:
+
+- a record exists for every connection attempt, including failures, until the
+  recording limit's single coverage gap;
+- a level is applied exactly as its definition in the manifest states;
+- a switch is complete when its injection is acknowledged: the service's open
+  connections have been closed and every later handshake uses the new level;
+- the application may report one connection error after a switch that is not an
+  encryption result, and no handshake record accompanies it;
+- a handshake that fails is a result, not an API error;
+- probes send no application data;
+- the manifest never states which level a service is currently at.
+
+`connection.probe` uses the same envelope, registered-attempt binding,
+idempotency, operation record, deadline and revision rules as
+`application.invoke`. Operator treats unknown native enumeration values as
+incompatibilities, so it cannot run against this release unchanged: **Operator
+and Interceptor must be updated together**, wrappers must be rebuilt, and saved
+capability exports must be re-exported.
 
 ## Campaign access and attribution
 
@@ -500,6 +538,13 @@ together for snapshot description/campaign metadata support. New host list/inspe
 routes read retained checkpoint files; no separate gateway deployment is required. Existing historical request fingerprints remain
 readable audit data; there is no live-session adoption or in-place upgrade.
 
+This release is built with Go 1.27.3 and embeds contract `0.6.0`. An integration
+pinned to an earlier contract version or document hash reports a mismatch and
+stops before attachment. Update Operator's version and hash pins, and its
+handling of the new capability fields, together with this release. Wrappers
+built by an earlier release are rejected (application lock schema 2); rebuild
+them with `interceptor app build`.
+
 ## Executable qualification
 
 `go test ./internal/localapi` covers campaign mismatch, exact restore replay,
@@ -516,7 +561,14 @@ go run ./examples/local-api-smoke --output /tmp/local-api-evidence \
   --data-root /absolute/path/to/the/test-data-root
 ```
 
-It creates its own test campaign, invokes the reference application before and
+With `--pqc <target>` it instead qualifies a
+[PQC reference target](../examples/README.md#post-quantum-cryptography-reference):
+it switches every switchable service through its declared levels, invokes and
+probes the application's listeners at each level, and compares the handshake
+records Interceptor returns with those expected for that target. That comparison belongs to the test client, standing in for Operator;
+Interceptor only reports the records.
+
+Without `--pqc`, it creates its own test campaign, invokes the reference application before and
 after restore, verifies filesystem rollback in the bound Docker container when
 `--data-root` is supplied (host runtime folders contain staging data),
 rejects a stale mutation, stops the target and verifies complete protected exports

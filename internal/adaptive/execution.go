@@ -220,7 +220,7 @@ func CampaignScope(state ExecutionState, r OperationRequest) bool {
 }
 func executionMutation(op string) bool {
 	switch op {
-	case "session.owner", "artifact.register", "attempt.register", "injection.arm", "injection.delete", "application.invoke", "snapshot.create", "session.stop":
+	case "session.owner", "artifact.register", "attempt.register", "injection.arm", "injection.delete", "application.invoke", "connection.probe", "snapshot.create", "session.stop":
 		return true
 	}
 	return false

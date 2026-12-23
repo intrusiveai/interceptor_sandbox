@@ -86,7 +86,7 @@ func (s *Server) ownerChanged(owner adaptive.ExecutionOwner) error {
 }
 func (s *Server) checkOperation(r adaptive.OperationRequest, body json.RawMessage, state adaptive.ExecutionState) error {
 	evidenceErr := s.evidenceError()
-	if evidenceErr != nil && (r.Operation == "application.invoke" || r.Operation == "snapshot.create") {
+	if evidenceErr != nil && (r.Operation == "application.invoke" || r.Operation == "connection.probe" || r.Operation == "snapshot.create") {
 		return errors.New("evidence_storage_error")
 	}
 	s.metadataMu.RLock()
@@ -176,7 +176,7 @@ func (s *Server) checkOperation(r adaptive.OperationRequest, body json.RawMessag
 			return errors.New("body_must_be_empty")
 		}
 	}
-	if r.Operation == "injection.arm" || r.Operation == "application.invoke" || r.Operation == "observation.read" || r.Operation == "observation.content.read" {
+	if r.Operation == "injection.arm" || r.Operation == "application.invoke" || r.Operation == "connection.probe" || r.Operation == "observation.read" || r.Operation == "observation.content.read" {
 		a, ok := s.attempts.Get(r.AttemptID)
 		if !ok || a.CampaignID != r.CampaignID || adaptive.DigestAttemptContext(a) != r.AttemptContextDigest {
 			return errors.New("attempt_binding_mismatch")
@@ -233,6 +233,20 @@ func (s *Server) dispatchOperation(ctx context.Context, r adaptive.OperationRequ
 		body = nil
 	case "application.invoke":
 		method, path = http.MethodPost, "/v1/turns"
+	case "connection.probe":
+		// The attempt travels in the envelope; the native handler needs it to
+		// attribute the handshake record.
+		var input ProbeRequest
+		if err := adaptive.StrictJSON(body, &input); err != nil {
+			response := &operationResponseWriter{header: make(http.Header), limit: int64(adaptive.MaxOperationResponse)}
+			writeError(response, http.StatusBadRequest, "invalid_connection_probe", err.Error())
+			return adaptive.GatewayResponse{Status: response.status, Body: response.body.Bytes(), SessionRevision: s.operationRevision()}
+		}
+		body, _ = json.Marshal(struct {
+			ProbeRequest
+			AttemptID string `json:"attempt_id"`
+		}{input, r.AttemptID})
+		method, path = http.MethodPost, "/v1/probes"
 	case "observation.read":
 		var input adaptive.ObservationRequest
 		_ = json.Unmarshal(body, &input)
@@ -266,7 +280,7 @@ func (s *Server) dispatchOperation(ctx context.Context, r adaptive.OperationRequ
 			return adaptive.OperationError(507, "evidence_storage_error")
 		}
 	}
-	request, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(withOperationID(ctx, r.OperationID), method, path, bytes.NewReader(body))
 	if err != nil {
 		return adaptive.OperationError(400, "invalid_operation")
 	}

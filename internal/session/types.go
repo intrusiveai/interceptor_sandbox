@@ -19,6 +19,8 @@ type Consumed struct {
 	Tokens           int64 `json:"tokens"`
 	SnapshotAttempts int64 `json:"snapshot_attempts"`
 	SnapshotBytes    int64 `json:"snapshot_bytes"`
+	// Probes counts connection.probe operations.
+	Probes int64 `json:"probes,omitempty"`
 }
 
 type Metadata struct {

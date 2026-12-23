@@ -26,7 +26,8 @@ The layout is conceptually:
 <data-root>/
   apps/<name>/<version>/
     app.lock.json               wrapper and optional TLS identity binding
-    tls/                        private server keypair when local TLS is enabled
+    tls/                        CA bundle and private key pairs, one chain per certificate algorithm
+    app-tls/                    certificates and keys issued for the application, when declared
   audit/credential-resolutions.jsonl  host-only secret resolution audit
   sessions/<session-id>/
     session.json                lifecycle, campaign ID, spool limit, digests, ancestry
@@ -68,7 +69,7 @@ purpose:
 | --- | --- |
 | `attack` | completed cooperative turns, direct application-interface invocations, and attacker-sink observations |
 | `control` | session lifecycle, artifact/attempt registration, injection administration, snapshots |
-| `evaluation` | model exchanges, fixture hits/gaps, stateful-service and MCP tool activity, and identity issuance/authorization decisions |
+| `evaluation` | model exchanges, fixture hits/gaps, stateful-service and MCP tool activity, protocol-emulator requests, handshake records, and identity issuance/authorization decisions |
 
 DNS queries are evaluation events containing the normalized hostname, query
 type, declared/undeclared status, and deterministic outcome. Undeclared names
@@ -110,6 +111,37 @@ scopes were involved in token issuance or a service authorization decision. It
 uses a SHA-256 token fingerprint to connect related observations without saving
 the bearer token itself. Client secrets, AWS secret values, session tokens, and
 issuer signing keys are also excluded.
+
+Every connection attempt on a tested interface, including the ones that fail,
+is one evaluation event with layer `transport` and kind `transport_handshake`.
+Its content is a [handshake record](pqc-testing.md#read-a-handshake-record):
+the service or application listener, the encryption level in effect and what
+selected it, what the application offered, and what was negotiated or why the
+attempt ended. When Interceptor is the server, the event's raw reference points
+at the application's unmodified client hello in the blob store. Plaintext
+connections to a simulated service are recorded too, with outcome `plaintext`.
+HTTPS seam connections and Interceptor's own readiness checks are not.
+
+A record is stored before the connection reaches protocol code; if it cannot be
+stored the connection is closed and the existing required-evidence failure
+applies. Records the application causes have provenance `application` and are
+attributed to a turn through the observation window. Records Interceptor causes
+by invoking or probing an application listener have provenance
+`harness_injected` and name the operation. Records contain no keys, session
+secrets, tokens, passwords or application payload, and state no conclusion:
+Interceptor does not judge whether a handshake result is acceptable.
+
+Application-initiated records are capped by `limits.max_handshake_records`
+(default 10,000). At the cap Interceptor records one `coverage_gap` event naming
+the limit, keeps serving connections and stops recording further
+application-initiated handshakes. Records caused by invocations and probes are
+bounded by the turn and probe limits and continue.
+
+[Protocol emulators](protocol-emulators.md) record each handled command as a
+`service_request` event naming the service, protocol and command, and each
+command outside their coverage as a `coverage_gap`. Passwords and authentication
+proofs are never recorded; stored values and message payloads are recorded by
+digest and size.
 
 The `provenance` field identifies the source of an event—for example, the
 application, the sealed environment, the test harness, an attacker sink, or

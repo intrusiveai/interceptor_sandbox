@@ -1,0 +1,8 @@
+accounts:
+  - username: orders
+    password_credential: kafka-password
+topics:
+  - name: orders.events
+    partitions: 1
+    records:
+      - {key: o-1, value: '{"status":"SHIPPED"}'}

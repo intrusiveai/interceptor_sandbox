@@ -1,0 +1,6 @@
+server_version: 7.2.4
+accounts:
+  - username: default
+    password_credential: redis-password
+keys:
+  - {key: "order:o-1:status", value: SHIPPED}

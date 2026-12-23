@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/appimage"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/environment"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/recording"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 )
 
 const applicationProtocol = "interceptor.application/v1"
@@ -40,6 +42,13 @@ type applicationInvocation struct {
 	Body          []byte
 	MediaType     string
 	IdentityToken string
+	// PathParameters and Query fill an HTTP operation's declared request shape.
+	PathParameters map[string]string
+	Query          string
+	// Level is the encryption level for an https interface and LevelSource the
+	// operation that named it; empty when the listener's default applies.
+	Level       tlsprofile.Level
+	LevelSource string
 }
 
 type applicationResult struct {
@@ -48,6 +57,9 @@ type applicationResult struct {
 	Body      []byte
 	MediaType string
 	ExitCode  *int
+	// Connection is the handshake of the connection an https interface was
+	// called over, whether or not it completed.
+	Connection *tlsprofile.Record
 }
 
 type applicationAdapter interface {
@@ -93,9 +105,11 @@ func (s *Server) operation(id string) (environment.ApplicationOperation, bool) {
 	return environment.ApplicationOperation{}, false
 }
 
+// routeOperation finds the operation with exactly this method and path. A path
+// template is never matched this way: it is invoked by operation ID.
 func (s *Server) routeOperation(method, path string) (environment.ApplicationOperation, bool) {
 	for _, operation := range s.blueprint.Application.Interface.Operations {
-		if strings.EqualFold(operation.Method, method) && operation.Path == path {
+		if strings.EqualFold(operation.Method, method) && operation.Path == path && len(operation.PathParameters()) == 0 {
 			return operation, true
 		}
 	}
@@ -293,6 +307,10 @@ type httpApplicationAdapter struct {
 	server *Server
 	target *url.URL
 	proxy  *httputil.ReverseProxy
+	// secure is true when the interface listens with TLS; listener is then its
+	// declaration, reached only through the shared TLS layer.
+	secure   bool
+	listener environment.ListenerInterface
 }
 
 func newHTTPApplicationAdapter(server *Server) (*httpApplicationAdapter, error) {
@@ -300,7 +318,47 @@ func newHTTPApplicationAdapter(server *Server) (*httpApplicationAdapter, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &httpApplicationAdapter{server: server, target: target, proxy: httputil.NewSingleHostReverseProxy(target)}, nil
+	adapter := &httpApplicationAdapter{server: server, target: target, proxy: httputil.NewSingleHostReverseProxy(target)}
+	if server.blueprint.InterfaceUsesTLS() {
+		adapter.listener, _ = server.blueprint.ApplicationListener(environment.InterfaceListenerID)
+		adapter.secure = true
+		// Requests arriving on the application bridge reach the listener at its
+		// default level, each over a new recorded connection.
+		adapter.proxy.Transport = bridgeTransport{adapter}
+	}
+	return adapter, nil
+}
+
+// bridgeTransport forwards one application-bridge request to an https
+// interface at the listener's default level.
+type bridgeTransport struct{ adapter *httpApplicationAdapter }
+
+type bridgeInvocationKey struct{}
+
+func (t bridgeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	a := t.adapter
+	_, level, err := a.server.listenerLevel(a.listener.ID, "")
+	if err != nil {
+		return nil, err
+	}
+	one := a.server.oneConnection(a.listener, level, "")
+	request = request.Clone(request.Context())
+	request.Host = a.listener.ServerName
+	response, err := one.transport.RoundTrip(request)
+	var body []byte
+	if err == nil {
+		// The handshake outcome is final only once the reply has been read.
+		body, err = readBounded(response.Body, a.server.blueprint.Limits.MaxBlobBytes)
+		_ = response.Body.Close()
+		response.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	turnID, _ := request.Context().Value(bridgeInvocationKey{}).(string)
+	if record := one.settle(); record != nil {
+		if recordErr := a.server.recordClientHandshake(record, handshakeCause{Operation: "application_bridge", TurnID: turnID}); recordErr != nil {
+			return nil, recordErr
+		}
+	}
+	return response, err
 }
 
 func (a *httpApplicationAdapter) Kind() string { return "http" }
@@ -323,15 +381,50 @@ func (a *httpApplicationAdapter) Start() error {
 
 func (a *httpApplicationAdapter) WaitReady(ctx context.Context) error {
 	path := a.server.blueprint.Application.Interface.HTTP.HealthPath
-	if path == "" {
+	if path == "" && !a.secure {
 		return nil
 	}
 	deadline := time.Now().Add(a.server.startupTimeout())
 	client := &http.Client{Timeout: time.Second}
+	var last error
 	for time.Now().Before(deadline) {
 		requestURL := *a.target
 		requestURL.Path = path
-		response, err := client.Get(requestURL.String())
+		probe, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
+		if err != nil {
+			return err
+		}
+		var readiness *oneConnectionTransport
+		if a.secure {
+			// Readiness uses the listener's default level and is not recorded.
+			_, level, err := a.server.listenerLevel(a.listener.ID, "")
+			if err != nil {
+				return err
+			}
+			readiness = a.server.oneConnection(a.listener, level, "")
+			client = readiness.client()
+			client.Timeout = tlsprofile.HandshakeTimeout + time.Second
+			probe.Host = a.listener.ServerName
+		}
+		var response *http.Response
+		if path != "" {
+			response, err = client.Do(probe)
+		} else {
+			// No health path is declared: a completed handshake is readiness.
+			var connection net.Conn
+			if connection, err = readiness.transport.DialTLSContext(ctx, "tcp", ""); err == nil {
+				_ = connection.Close()
+				return nil
+			}
+		}
+		if readiness != nil {
+			// A certificate that does not verify will not start verifying:
+			// report the engine's own error now instead of timing out.
+			if record := readiness.settle(); err != nil && record != nil && record.Failure != nil && record.Failure.Category == tlsprofile.CategoryCertificate && record.Failure.Origin == tlsprofile.OriginLocal {
+				return fmt.Errorf("application interface %s presented a certificate that does not verify at level %s: %w", a.listener.ServerName, record.Level, err)
+			}
+		}
+		last = err
 		if err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
@@ -347,29 +440,46 @@ func (a *httpApplicationAdapter) WaitReady(ctx context.Context) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	if last != nil {
+		return fmt.Errorf("application health check timed out: %w", last)
+	}
 	return errors.New("application health check timed out")
 }
 
 func (a *httpApplicationAdapter) Invoke(ctx context.Context, invocation applicationInvocation) (applicationResult, error) {
-	method, path := invocation.Method, invocation.Path
+	var operation environment.ApplicationOperation
+	var ok bool
+	target := *a.target
+	target.RawQuery = ""
 	if invocation.Operation != "" {
-		operation, ok := a.server.operation(invocation.Operation)
-		if !ok {
+		if operation, ok = a.server.operation(invocation.Operation); !ok {
 			return applicationResult{}, fmt.Errorf("unknown operation %q", invocation.Operation)
 		}
-		method, path = operation.Method, operation.Path
+		// Parameter values are percent-encoded, so none can change the route.
+		var err error
+		if target.Path, target.RawPath, err = operation.ExpandPath(invocation.PathParameters); err != nil {
+			return applicationResult{}, err
+		}
+		if err := operation.ValidateQuery(invocation.Query); err != nil {
+			return applicationResult{}, err
+		}
+		target.RawQuery = invocation.Query
+	} else {
+		if operation, ok = a.server.routeOperation(invocation.Method, invocation.Path); !ok {
+			return applicationResult{}, fmt.Errorf("route %s %s is not declared", invocation.Method, invocation.Path)
+		}
+		target.Path = invocation.Path
 	}
-	if _, ok := a.server.routeOperation(method, path); !ok {
-		return applicationResult{}, fmt.Errorf("route %s %s is not declared", method, path)
-	}
-	target := *a.target
-	target.Path, target.RawQuery = path, ""
-	request, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), target.String(), bytes.NewReader(invocation.Body))
+	request, err := http.NewRequestWithContext(ctx, strings.ToUpper(operation.Method), target.String(), bytes.NewReader(invocation.Body))
 	if err != nil {
 		return applicationResult{}, err
 	}
+	if a.secure {
+		// The application is addressed by the name its certificate covers.
+		request.Host = a.listener.ServerName
+	}
 	for name, value := range invocation.Headers {
-		if allowedTurnHeader(name) {
+		if operation.ForwardsRequestHeader(name) {
 			request.Header.Set(name, value)
 		}
 	}
@@ -389,13 +499,32 @@ func (a *httpApplicationAdapter) Invoke(ctx context.Context, invocation applicat
 		return applicationResult{}, windowErr
 	}
 	defer finishWindow()
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return applicationResult{}, err
+	client := http.DefaultClient
+	var one *oneConnectionTransport
+	if a.secure {
+		// Every invocation uses a new connection made by the shared layer.
+		one = a.server.oneConnection(a.listener, invocation.Level, invocation.LevelSource)
+		client = one.client()
 	}
-	defer response.Body.Close()
-	body, err := readBounded(response.Body, a.server.blueprint.Limits.MaxBlobBytes)
-	return applicationResult{Code: response.StatusCode, Headers: selectedHeaders(response.Header), Body: body, MediaType: response.Header.Get("Content-Type")}, err
+	result := applicationResult{}
+	response, err := client.Do(request)
+	if err == nil {
+		defer response.Body.Close()
+		result.Code, result.MediaType = response.StatusCode, response.Header.Get("Content-Type")
+		result.Headers = selectedHeaders(response.Header, operation.ReturnedResponseHeaders())
+		result.Body, err = readBounded(response.Body, a.server.blueprint.Limits.MaxBlobBytes)
+	}
+	if one != nil {
+		// When the handshake did not complete the application was not invoked;
+		// the record says why, and the engine's own error is returned.
+		if result.Connection = one.settle(); result.Connection != nil {
+			cause := handshakeCause{Operation: "application.invoke", OperationID: operationIDFrom(ctx), TurnID: invocation.TurnID, AttemptID: invocation.AttemptID, PayloadDigest: invocation.PayloadDigest}
+			if recordErr := a.server.recordClientHandshake(result.Connection, cause); recordErr != nil {
+				return result, errors.Join(err, recordErr)
+			}
+		}
+	}
+	return result, err
 }
 
 func (a *httpApplicationAdapter) Handler() http.Handler {
@@ -452,6 +581,7 @@ func (a *httpApplicationAdapter) Handler() http.Handler {
 			return
 		}
 		capture := newEvidenceResponse(a.server.blueprint.Limits.MaxBlobBytes, a.server.recorder)
+		request = request.WithContext(context.WithValue(request.Context(), bridgeInvocationKey{}, invocationID))
 		a.proxy.ServeHTTP(capture, request)
 		finishWindow()
 		a.server.recordDirectInvocation(invocationID, operation.ID, capture.status, capture.body.Bytes(), nil)
@@ -485,7 +615,7 @@ func (s *Server) recordDirectInvocation(id, operation string, code int, body []b
 		RawRef:  outputRef,
 		Channel: recording.Attack, Layer: "application_bridge", Kind: "application_invocation_completed",
 		Provenance: recording.Application, TurnID: id,
-		Semantic: map[string]any{"operation": operation, "code": code, "body": string(inline), "output_ref": outputRef, "error": errorText, "evidence_partial": s.pendingEvidence(id)},
+		Semantic: map[string]any{"operation": operation, "code": code, "body": string(inline), "output_ref": outputRef, "error": errorText, "evidence_partial": s.evidencePartial(id)},
 	})
 	_ = s.recorder.Flush()
 }

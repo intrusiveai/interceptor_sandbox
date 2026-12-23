@@ -5,7 +5,13 @@
 - a running Docker daemon; Docker Desktop is supported on macOS
 - an application image and CLI matching the Docker host architecture
 - host credentials for a supported model provider, or the included mock
-  provider for a local smoke test
+  provider for a local smoke test. An environment whose application declares no
+  `MODEL_BASE_URL` needs neither and runs with `interceptor run --environment
+  <directory>` alone
+
+After upgrading Interceptor, rebuild every wrapper image with `interceptor app
+build`. Wrappers built by an earlier release are rejected because the
+application lock format changed.
 
 ## Install a release
 
@@ -60,7 +66,7 @@ compiles source. Older macOS releases without the companion must be upgraded.
 
 ## Build from source (development only)
 
-With Go **1.26.5**, build and test from the repository root:
+With Go **1.27.3**, build and test from the repository root:
 
 ```sh
 make build
@@ -206,6 +212,11 @@ CLI, REPL, Python module, or Node module does not need to be converted into an
 HTTP server. Choose the matching configuration from [Application
 interfaces](application-interfaces.md). Continue with `environment validate`,
 `environment seal`, and `app build`.
+
+To test how an application's encrypted connections behave, including with
+post-quantum algorithms, see
+[Post-quantum cryptography testing](pqc-testing.md) and
+[Protocol emulators](protocol-emulators.md).
 
 See [Application integration](application-integration.md) before onboarding a
 real target and [Environment Blueprint reference](environment-blueprint.md) for

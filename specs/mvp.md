@@ -836,7 +836,8 @@ The application block MUST declare:
 - an argv array, never a shell command string;
 - working directory and an allowlisted environment map;
 - a supported application-interface adapter and operation allowlist;
-- the model proxy base URL configuration;
+- the model proxy base URL configuration, unless the application uses no model
+  (see [`pqc/04-inbound-testing.md`](pqc/04-inbound-testing.md#1-applications-without-a-model));
 - all persistent mutable roots; and
 - whether snapshotting is supported.
 
@@ -892,7 +893,11 @@ per-read interception; see INT-DEL-005.
 
 ### 6.5 Services
 
-The MVP supports four in-process service kinds.
+The MVP supports four in-process HTTP service kinds. Managed PostgreSQL
+([`postgresql-integration.md`](postgresql-integration.md)) and the protocol
+emulators `tls_endpoint`, `grpc_fixture`, `mysql`, `ldap`, `kafka`, `redis` and
+`mongodb` ([`pqc/05-protocol-emulators.md`](pqc/05-protocol-emulators.md)) are
+specified separately.
 
 #### 6.5.1 `fixture_http`
 
@@ -1004,6 +1009,8 @@ mode never permits runtime changes to destination, route allowlists, status, or
 security-sensitive headers.
 
 SMTP, generic TCP attacker sinks, and two-way tasking are future service kinds.
+A bare TLS endpoint that records handshakes only is available as the
+`tls_endpoint` emulator.
 
 #### 6.5.5 Closed DNS and HTTP/TLS front doors
 
@@ -1020,13 +1027,18 @@ An Environment MAY independently enable shared HTTP and HTTPS front doors.
 They route only exact declared hostnames to their existing in-process handlers.
 Unknown HTTP hosts and mismatched HTTPS SNI/Host combinations MUST fail with a
 coverage gap and MUST NOT become a generic proxy. HTTPS MUST require TLS 1.2 or
-newer. MCP-over-HTTPS uses this same transport boundary and does not require a
+newer unless the service is at a Blueprint-declared encryption level that states
+another range ([`pqc/01-secure-connection-layer.md`](pqc/01-secure-connection-layer.md#3-encryption-levels)).
+Every application-facing TLS listener MUST use the shared layer that
+specification defines. MCP-over-HTTPS uses this same transport boundary and does not require a
 second MCP implementation. Standard DNS itself is not TLS; DoT and DoH are not
 claimed by this version.
 
 When HTTPS is enabled, `interceptor app build` MUST generate a private sandbox
 CA and a server certificate whose SAN set exactly matches the declared
-hostnames. Only the public CA enters the wrapper image. The CA signing key MUST
+hostnames, once for each declared certificate algorithm (default
+`ecdsa-p256`; see [`pqc/01-secure-connection-layer.md`](pqc/01-secure-connection-layer.md#4-certificates-and-trust)).
+Only the public CA enters the wrapper image. The CA signing key MUST
 be discarded after issuance. The leaf certificate and key MUST remain in
 private host application data, be digest-bound by the application lock, and be
 mounted read-only in a supervisor-only runtime directory.
@@ -2255,6 +2267,9 @@ interceptor purge --session <session-id>
 interceptor purge --campaign <campaign-id>
 interceptor purge --all
 ```
+
+`run` also takes the model-provider options. They are required when the
+environment declares `MODEL_BASE_URL` and rejected, by name, when it does not.
 
 `run` owns one target, the provider bridge and `127.0.0.1:8080` API in one
 process. No separate gateway, public port selection, integration authentication,

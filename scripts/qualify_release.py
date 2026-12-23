@@ -272,16 +272,18 @@ def qualify(archive, version, source, base_image, output, client, adapter_langua
                     if any(m["Destination"] == "/app" or m["Destination"].startswith("/app/") for m in mounts):
                         raise ValueError("application/adapter source is mounted instead of installed")
                     (output / "mounts.json").write_text(json.dumps(mounts, indent=2)+"\n")
+                    server_key = f'/run/interceptor-tls/{python_ca_fixture.SERVER_CHAIN}/server-key.pem'
                     if https_seams:
                         if run(docker, 'inspect', '--format', '{{.HostConfig.NetworkMode}}', active[0]) != 'none':
                             raise ValueError('HTTPS seam enabled general container networking')
+                        run(docker, 'exec', '--user', str(os.getuid()), active[0], '/usr/bin/test', '-s', server_key)
                         run(docker, 'exec', '--user', '20000:20000', active[0], '/bin/sh', '-c',
-                            'for path in /run/interceptor-session/sockets/https-seam-policy.json /run/interceptor-session/logs/https-seam-connections.jsonl /run/interceptor-tls/server-key.pem; do if head -c 1 "$path" >/dev/null 2>&1; then echo "application can read private path: $path"; exit 1; fi; done; test ! -x /run/interceptor-private')
+                            f'for path in /run/interceptor-session/sockets/https-seam-policy.json /run/interceptor-session/logs/https-seam-connections.jsonl {server_key}; do if head -c 1 "$path" >/dev/null 2>&1; then echo "application can read private path: $path"; exit 1; fi; done; test ! -x /run/interceptor-private')
                     if postgresql:
                         run(docker, 'exec', '--user', str(os.getuid()), active[0], '/bin/sh', '-c',
-                            'test -s /opt/interceptor/environment/environment.yaml && test -s /run/interceptor-tls/server-key.pem && test -d /run/interceptor-session/pg/database/data')
+                            f'test -s /opt/interceptor/environment/environment.yaml && test -s {server_key} && test -d /run/interceptor-session/pg/database/data')
                         run(docker, 'exec', '--user', '20000:20000', active[0], '/bin/sh', '-c',
-                            'for path in /opt/interceptor/environment/environment.yaml /run/interceptor-tls/server-key.pem; do if head -c 1 "$path" >/dev/null 2>&1; then id; ls -ld /opt/interceptor/environment; echo "application can open $path"; exit 1; fi; done; if test -x /run/interceptor-session/pg/database/data; then echo "application can enter database data"; exit 1; fi; set -- /tmp/interceptor-pg-*; if test "$1" = "/tmp/interceptor-pg-*"; then echo "private socket directory missing"; ls -ld /tmp /tmp/*; exit 1; fi; for path do if test -x "$path"; then echo "application can enter $path"; exit 1; fi; done')
+                            f'for path in /opt/interceptor/environment/environment.yaml {server_key}; do if head -c 1 "$path" >/dev/null 2>&1; then id; ls -ld /opt/interceptor/environment; echo "application can open $path"; exit 1; fi; done; if test -x /run/interceptor-session/pg/database/data; then echo "application can enter database data"; exit 1; fi; set -- /tmp/interceptor-pg-*; if test "$1" = "/tmp/interceptor-pg-*"; then echo "private socket directory missing"; ls -ld /tmp /tmp/*; exit 1; fi; for path do if test -x "$path"; then echo "application can enter $path"; exit 1; fi; done')
                         (output / 'database-isolation.json').write_text(json.dumps({'application_uid':20000,'private_blueprint':True,'private_database':True,'private_sockets':True,'private_tls_key':True})+'\n')
                 run(str(client), "--model-response" if model_response else "--https-seams" if https_seams else "--customer-support" if customer_support else "--postgresql" if postgresql else "--state-snapshots" if state_snapshots else "--adapter-only" if adapter_language else "--command-only", "--output", str(output / "native"), *(["--evidence-failure", "--data-root", str(work / "data")] if evidence_failure else []))
                 native = json.loads((output / "native/result.json").read_text())
@@ -447,11 +449,12 @@ print(json.dumps({'supervisor_uid': supervisors[0], 'mounted_environment_readabl
     result = json.loads(run(docker, 'exec', '--user', f'{os.getuid()}:{os.getgid()}',
                             active[0], '/usr/local/bin/python3', '-c', check))
     tls = data / 'apps/release-qualification' / version / 'tls'
-    if tls.stat().st_mode & 0o777 != 0o700:
-        raise ValueError('host TLS directory permissions changed')
-    for name in ('ca.pem', 'server.pem', 'server-key.pem'):
-        if (tls / name).stat().st_mode & 0o777 != 0o600:
-            raise ValueError('host TLS material permissions changed: '+name)
+    for name in ('ca.pem', python_ca_fixture.SERVER_CHAIN + '/server-key.pem'):
+        if not (tls / name).is_file():
+            raise ValueError('host TLS material is missing: '+name)
+    for path in (tls, *tls.rglob('*')):
+        if path.stat().st_mode & 0o777 != (0o700 if path.is_dir() else 0o600):
+            raise ValueError(f'host TLS material permissions changed: {path.relative_to(tls.parent)}')
     result['host_tls_directory_mode'] = '0700'
     result['host_tls_file_modes'] = '0600'
     return result

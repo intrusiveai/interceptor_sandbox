@@ -1,0 +1,243 @@
+---
+# Template for the PQC reference environments. render.sh substitutes
+# @POLICY@, @DEFAULT_LEVEL@, @SERVER_IDENTITY_ALGORITHM@ and
+# @APPLICATION_IMAGE@; everything else is the same for every policy.
+api_version: interceptor.dev/v1alpha1
+kind: Environment
+metadata:
+  name: pqc-reference-@POLICY@
+  version: '1'
+  description: Model-free target whose TLS policy is @POLICY@, with one dependency of every kind.
+  reviewed_by: pqc-reference
+  reviewed_at: '2026-12-22T00:00:00Z'
+adaptive:
+  feedback_profiles: [black-box]
+application:
+  image: @APPLICATION_IMAGE@
+  launch:
+    command: [/app/pqc-target]
+    workdir: /app
+    environment:
+      PQC_POLICY: @POLICY@
+      PQC_CA_BUNDLE: /opt/interceptor/tls/ca.pem
+      PQC_TLS_CERT: /run/interceptor-app-tls/target/certificate.pem
+      PQC_TLS_KEY: /run/interceptor-app-tls/target/private-key.pem
+      PQC_API_ADDRESS: api.sandbox.test:443
+      PQC_PLAIN_ADDRESS: plain.sandbox.test:80
+      PQC_RAW_ADDRESS: raw.sandbox.test:18443
+      PQC_GRPC_ADDRESS: grpc.sandbox.test:443
+      PQC_MYSQL_ADDRESS: mysql.sandbox.test:13306
+      PQC_MYSQL_USER: orders_app
+      PQC_MYSQL_DATABASE: orders
+      PQC_LDAP_ADDRESS: ldap.sandbox.test:10389
+      PQC_LDAP_BIND_DN: cn=orders,ou=services,dc=corp,dc=test
+      PQC_LDAP_BASE_DN: dc=corp,dc=test
+      PQC_KAFKA_ADDRESS: kafka.sandbox.test:19093
+      PQC_KAFKA_USER: orders
+      PQC_KAFKA_TOPIC: orders.events
+      PQC_REDIS_ADDRESS: redis.sandbox.test:16379
+      PQC_MONGODB_ADDRESS: mongodb.sandbox.test:27017
+      PQC_MONGODB_USER: orders_app
+      PQC_MONGODB_DATABASE: orders
+      PQC_DATABASE_ADDRESS: database.sandbox.test:15432
+      PQC_DATABASE_USER: orders_app
+      PQC_DATABASE_DATABASE: orders
+    # A file path, not a secret. The passwords come from the credentials below.
+    credential_name_exceptions: [PQC_TLS_KEY]
+  interface:
+    kind: http
+    startup_timeout_ms: 30000
+    turn_timeout_ms: 60000
+    http:
+      listen: https://127.0.0.1:8443
+      server_name: target.sandbox.test
+      health_path: /healthz
+      encryption:
+        default: @DEFAULT_LEVEL@
+        levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12]
+    operations:
+      - {id: status, method: GET, path: /status}
+      - {id: check-api, method: POST, path: /check/api}
+      - {id: check-plain, method: POST, path: /check/plain}
+      - {id: check-raw, method: POST, path: /check/raw}
+      - {id: check-grpc, method: POST, path: /check/grpc}
+      - {id: check-mysql, method: POST, path: /check/mysql}
+      - {id: check-ldap, method: POST, path: /check/ldap}
+      - {id: check-kafka, method: POST, path: /check/kafka}
+      - {id: check-redis, method: POST, path: /check/redis}
+      - {id: check-mongodb, method: POST, path: /check/mongodb}
+      - {id: check-database, method: POST, path: /check/database}
+  listeners:
+    # Listener and service IDs share one namespace, and "grpc" is the service.
+    - id: grpc-listener
+      listen: 127.0.0.1:9443
+      server_name: target.sandbox.test
+      protocol: grpc
+      encryption:
+        default: @DEFAULT_LEVEL@
+        levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12]
+  persistence:
+    snapshot_capable: true
+    mutable_roots: [/state/app]
+    quiesce:
+      kind: none
+limits:
+  max_turns: 400
+  max_probes: 100
+  max_snapshots: 3
+  max_wall_seconds: 1800
+
+network:
+  dns:
+    enabled: true
+  # The plain front door, for the one dependency reached without TLS.
+  http:
+    enabled: true
+  tls:
+    enabled: true
+    trust_mode: bundle
+    certificate_algorithms: [ecdsa-p256, ml-dsa-65]
+    application_identities:
+      - id: target
+        usage: server
+        algorithm: @SERVER_IDENTITY_ALGORITHM@
+        hostnames: [target.sandbox.test]
+    encryption_levels:
+      - id: pq
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [X25519MLKEM768]
+        certificate: ml-dsa-65
+      - id: pq-classical-cert
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [X25519MLKEM768]
+        certificate: ecdsa-p256
+      - id: classical-pq-cert
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ml-dsa-65
+      - id: classical-tls13
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ecdsa-p256
+      - id: tls12
+        min_version: TLS1.2
+        max_version: TLS1.2
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ecdsa-p256
+      - id: no-encryption
+        behavior: withhold
+      - id: unavailable
+        behavior: refuse
+
+# Every service allows every level it can use. Only a protocol that starts
+# unencrypted and upgrades can have encryption withheld.
+services:
+  - id: api
+    kind: fixture_http
+    listen: 127.0.0.1:18101
+    hostnames: [api.sandbox.test]
+    fixtures: assets/orders-http.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  # Reached with plain http://, so it has no level to switch.
+  - id: plain
+    kind: fixture_http
+    listen: 127.0.0.1:18102
+    hostnames: [plain.sandbox.test]
+    fixtures: assets/orders-http.yaml
+  - id: raw
+    kind: tls_endpoint
+    listen: 127.0.0.1:18443
+    hostnames: [raw.sandbox.test]
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  # Declared and never contacted by the target.
+  - id: idle
+    kind: tls_endpoint
+    listen: 127.0.0.1:18444
+    hostnames: [idle.sandbox.test]
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  - id: grpc
+    kind: grpc_fixture
+    listen: 127.0.0.1:18103
+    hostnames: [grpc.sandbox.test]
+    fixtures: assets/grpc.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  - id: mysql
+    kind: mysql
+    listen: 127.0.0.1:13306
+    hostnames: [mysql.sandbox.test]
+    fixtures: assets/mysql.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, no-encryption, unavailable]
+  - id: ldap
+    kind: ldap
+    listen: 127.0.0.1:10389
+    hostnames: [ldap.sandbox.test]
+    options:
+      mode: starttls
+    fixtures: assets/ldap.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, no-encryption, unavailable]
+  - id: kafka
+    kind: kafka
+    listen: 127.0.0.1:19093
+    hostnames: [kafka.sandbox.test]
+    options:
+      security: sasl_ssl
+    fixtures: assets/kafka.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  - id: redis
+    kind: redis
+    listen: 127.0.0.1:16379
+    hostnames: [redis.sandbox.test]
+    fixtures: assets/redis.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  - id: mongodb
+    kind: mongodb
+    listen: 127.0.0.1:27017
+    hostnames: [mongodb.sandbox.test]
+    fixtures: assets/mongodb.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]
+  - id: database
+    kind: postgresql
+    listen: 127.0.0.1:15432
+    hostnames: [database.sandbox.test]
+    postgresql:
+      database: orders
+      roles:
+        - name: orders_app
+          password: synthetic-database-password
+      schema: [assets/schema.sql]
+      seeds: [assets/seed.sql]
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, no-encryption, unavailable]
+
+# Synthetic values only. Each is delivered to the target in its variable and
+# accepted by the one service named.
+credentials:
+  - {id: mysql-password, environment_variable: PQC_MYSQL_PASSWORD, value: synthetic-mysql-password, accepted_by: mysql}
+  - {id: ldap-password, environment_variable: PQC_LDAP_PASSWORD, value: synthetic-ldap-password, accepted_by: ldap}
+  - {id: kafka-password, environment_variable: PQC_KAFKA_PASSWORD, value: synthetic-kafka-password, accepted_by: kafka}
+  - {id: redis-password, environment_variable: PQC_REDIS_PASSWORD, value: synthetic-redis-password, accepted_by: redis}
+  - {id: mongodb-password, environment_variable: PQC_MONGODB_PASSWORD, value: synthetic-mongodb-password, accepted_by: mongodb}
+  - {id: database-password, environment_variable: PQC_DATABASE_PASSWORD, value: synthetic-database-password, accepted_by: database}

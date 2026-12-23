@@ -4,6 +4,9 @@ import json
 import ssl
 import tarfile
 
+# Where Interceptor keeps the certificate it presents, below its TLS directory.
+# Environments that name no certificate algorithm have this one chain.
+SERVER_CHAIN = 'chains/ecdsa-p256'
 INTERPRETERS = ('/app/.venv/bin/python', '/opt/worker-venv/bin/python')
 
 BUNDLE_INFO = r'''
@@ -18,12 +21,12 @@ print(json.dumps({'bundle': str(p), 'digest': hashlib.sha256(p.read_bytes()).hex
 
 # This endpoint exists only in an isolated qualification container. Its certificate
 # is the sandbox leaf: unknown issuer in the original image; wrong IP in wrapper.
-REJECTION = r'''
+REJECTION = f"chain = '/qa-tls/{SERVER_CHAIN}'" + r'''
 import http.server, json, ssl, threading
 import httpx
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain('/qa-tls/server.pem', '/qa-tls/server-key.pem')
+context.load_cert_chain(chain + '/server.pem', chain + '/server-key.pem')
 server.socket = context.wrap_socket(server.socket, server_side=True)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()

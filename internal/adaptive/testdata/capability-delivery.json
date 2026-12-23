@@ -9,7 +9,8 @@
       "target_output",
       "operation_error",
       "injection_delivery",
-      "oracle_outcome"
+      "oracle_outcome",
+      "transport_handshake"
     ],
     "maximum_chunk_bytes": 262144,
     "maximum_entries": 64
@@ -82,6 +83,7 @@
     "artifact.register",
     "attempt.register",
     "capabilities.read",
+    "connection.probe",
     "injection.arm",
     "injection.delete",
     "observation.content.read",
@@ -391,5 +393,5 @@
     "maximum_invocations": 200,
     "maximum_snapshots": 20
   },
-  "digest": "sha256:8f8549e8ce1f740b220364b02805e5ab94fdd5857c0d0ebad1c59f035568e77e"
+  "digest": "sha256:64a07280245ebe33a5f5b3786541ffff9258049afdae122a89b9c9c2fa423729"
 }

@@ -45,6 +45,98 @@ URL preserves the application's native paths and request format. Cooperative
 turns may name `operation: invoke`; the older method/path turn form remains
 supported for HTTP applications.
 
+### Request shapes
+
+An HTTP operation may declare path parameters, a query string and additional
+headers. Everything is opt-in per operation. An operation that declares none
+behaves exactly as before.
+
+```yaml
+interface:
+  kind: http
+  operations:
+    - id: get-order
+      method: GET
+      path: /orders/{order_id}
+      query: true
+      request_headers: [X-Tenant-ID, Idempotency-Key]
+      response_headers: [X-Request-ID, Retry-After]
+```
+
+- A `{name}` placeholder occupies one whole path segment. Names match
+  `^[a-z][a-z0-9_]{0,62}$` and are unique within the path. Two operations with
+  the same method may not differ only in their placeholder names.
+- An invocation that names such an operation supplies `path_parameters` with
+  exactly the declared names. Each value is 1 to 1,024 bytes, may not be `.` or
+  `..`, and is percent-encoded so that it can never add, remove or split a path
+  segment.
+- `query: true` lets the invocation supply a raw query string of at most 8 KiB,
+  with no leading `?`, no `#`, and no spaces or control characters. It is
+  forwarded unchanged.
+- `request_headers` adds to the four request headers always forwarded
+  (`Content-Type`, `Accept`, `If-Match`, `If-None-Match`). Names are
+  case-insensitive. Hop-by-hop headers, `Host`, `Content-Length` and the
+  configured inbound identity header cannot be declared. Headers that are not
+  declared are still not forwarded.
+- `response_headers` adds to the three response headers always returned
+  (`Content-Type`, `ETag`, `Location`).
+
+A cooperative turn that uses them names the operation:
+
+```json
+{
+  "operation": "get-order",
+  "path_parameters": {"order_id": "o-1"},
+  "query": "expand=items",
+  "headers": {"X-Tenant-ID": "tenant-7"}
+}
+```
+
+`path_parameters` and `query` work only with the `operation` form. The
+method-and-path form, and the printed application URL, keep exact matching and
+never match a path that contains a placeholder. An invalid shape is rejected
+with `invalid_turn` before a turn is used. Delivery contracts still describe
+request and response bodies only. The capability manifest lists each operation's
+placeholders, `query` flag and declared header names.
+
+### HTTPS listeners
+
+`listen` may be an `https` loopback URL when the application serves TLS itself.
+`network.tls` must be enabled.
+
+```yaml
+interface:
+  kind: http
+  operations:
+    - id: get-order
+      method: GET
+      path: /orders/{order_id}
+  http:
+    listen: https://127.0.0.1:8443
+    server_name: orders.internal.test
+    health_path: /healthz
+    encryption:
+      default: pq
+      levels: [pq, classical-tls13, tls12]
+  startup_timeout_ms: 30000
+  turn_timeout_ms: 120000
+```
+
+- `server_name` is required. It is the name Interceptor sends as SNI and checks
+  the application's certificate against. The application presents its own
+  certificate (trusted through `network.tls.application_trust_asset`) or one
+  issued for it through `network.tls.application_identities`.
+- `encryption` names the levels Interceptor may connect at. Without it the
+  listener is reached at the built-in default level only.
+- Every invocation uses a new connection and returns its handshake record. An
+  invocation may name another declared level with `connection`.
+- Readiness checks use the default level and are not recorded. A certificate
+  that does not verify fails startup at once with the TLS error.
+
+Further TLS listeners of the application, for any interface kind, are declared
+under `application.listeners` and can be probed without invoking the
+application. See [Post-quantum cryptography testing](pqc-testing.md#test-the-applications-own-listeners).
+
 ## Command
 
 Use `command` for a CLI that accepts one independent invocation at a time:

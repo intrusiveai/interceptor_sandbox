@@ -3,7 +3,6 @@ package postgresql
 import (
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,13 +16,17 @@ import (
 
 	"github.com/intrusive-ai/interceptor-sandbox/internal/injection"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/recording"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
 type Proxy struct {
-	After      func(context.Context) error
-	Engine     *Engine
-	TLS        *tls.Config
+	After  func(context.Context) error
+	Engine *Engine
+	// Layer is the shared TLS layer and Target names this service on it. The
+	// proxy never configures TLS itself.
+	Layer      *tlsprofile.Layer
+	Target     tlsprofile.Target
 	Injections *injection.Manager
 	Observe    func(context.Context) (context.Context, func())
 	Failure    func(error)
@@ -38,8 +41,8 @@ type Proxy struct {
 }
 
 func (p *Proxy) Start(address string) error {
-	if p.TLS == nil || len(p.TLS.Certificates) == 0 {
-		return errors.New("PostgreSQL proxy requires TLS")
+	if p.Layer == nil || p.Target.Interface == "" {
+		return errors.New("PostgreSQL proxy requires the shared TLS layer")
 	}
 	l, err := net.Listen("tcp", address)
 	if err != nil {
@@ -122,6 +125,10 @@ func (p *Proxy) serve(life *connectionLifecycle) error {
 	raw := life.client
 	defer life.stop("connection_cleanup", "", nil, false)
 	raw.SetDeadline(time.Now().Add(10 * time.Second))
+	// The connection keeps the level in effect when it arrived; a switch closes it.
+	target := p.Target
+	target.Admission = p.Layer.Admit(ctx, target.Interface, raw)
+	defer target.Admission.Release()
 	var c net.Conn = raw
 	b := pgproto3.NewBackend(c, c)
 	b.SetMaxBodyLen(1 << 20)
@@ -132,22 +139,55 @@ func (p *Proxy) serve(life *connectionLifecycle) error {
 	if request, ok := start.(*pgproto3.CancelRequest); ok {
 		return p.cancel(request)
 	}
-	if _, ok := start.(*pgproto3.SSLRequest); !ok {
-		return fatal(c, errors.New("PostgreSQL TLS is required; configure sslmode=verify-full and the sandbox CA"))
+	if _, ok := start.(*pgproto3.GSSEncRequest); ok {
+		// GSSAPI encryption is never available; the client then asks for TLS.
+		if _, err = c.Write([]byte{'N'}); err != nil {
+			return err
+		}
+		if start, err = b.ReceiveStartupMessage(); err != nil {
+			return err
+		}
 	}
-	if _, err = c.Write([]byte{'S'}); err != nil {
-		return err
-	}
-	secured := tls.Server(c, p.TLS.Clone())
-	if err = secured.HandshakeContext(ctx); err != nil {
-		return err
-	}
-	c = secured
-	b = pgproto3.NewBackend(c, c)
-	b.SetMaxBodyLen(1 << 20)
-	start, err = b.ReceiveStartupMessage()
-	if err != nil {
-		return err
+	// The service's encryption level decides whether TLS is offered.
+	offers := target.Admission.Offers()
+	_, requested := start.(*pgproto3.SSLRequest)
+	switch {
+	case requested && offers:
+		if _, err = c.Write([]byte{'S'}); err != nil {
+			return err
+		}
+		secured, err := p.Layer.Accept(ctx, c, target)
+		if err != nil {
+			return err
+		}
+		c = secured
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		b = pgproto3.NewBackend(c, c)
+		b.SetMaxBodyLen(1 << 20)
+		if start, err = b.ReceiveStartupMessage(); err != nil {
+			return err
+		}
+	case requested:
+		// The level withholds encryption: refuse the request and let the client
+		// choose between continuing unencrypted and ending the conversation.
+		if _, err = c.Write([]byte{'N'}); err != nil {
+			return err
+		}
+		if start, err = b.ReceiveStartupMessage(); err != nil {
+			return errors.Join(err, p.Layer.Plaintext(target, tlsprofile.OutcomePlaintextDeclined))
+		}
+		fallthrough
+	default:
+		if _, cancel := start.(*pgproto3.CancelRequest); cancel {
+			break
+		}
+		if offers {
+			recordErr := p.Layer.Plaintext(target, tlsprofile.OutcomePlaintextRejected)
+			return errors.Join(fatal(c, errors.New("PostgreSQL TLS is required; configure sslmode=verify-full and the sandbox CA")), recordErr)
+		}
+		if err = p.Layer.Plaintext(target, tlsprofile.OutcomePlaintext); err != nil {
+			return err
+		}
 	}
 	if request, ok := start.(*pgproto3.CancelRequest); ok {
 		return p.cancel(request)

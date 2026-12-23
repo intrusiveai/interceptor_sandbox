@@ -11,8 +11,8 @@ import (
 
 // These independent consumer pins model Operator without depending on its code.
 // Update deliberately after reviewing the contract; never derive them at runtime.
-const supportedContractVersion = "0.5.0"
-const supportedContractSHA256 = "2c2912fba72d7cf2dc53a3606633da9e046238eb0df02147c315df87109ba584"
+const supportedContractVersion = "0.6.0"
+const supportedContractSHA256 = "ca1d7e383ce80544050325dda1e7a18d6c5f112197c5553444dcb3b213a6fa0e"
 
 func checkContract(httpClient *http.Client, baseURL, expected, expectedHash string) error {
 	r, err := httpClient.Post(baseURL+"/v1/contract-version", "application/json", bytes.NewBufferString(`{}`))

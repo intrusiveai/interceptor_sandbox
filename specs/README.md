@@ -40,6 +40,10 @@ Current decisions:
 - [`0006-closed-dns-and-local-tls.md`](decisions/0006-closed-dns-and-local-tls.md)
   — add authoritative loopback DNS and shared HTTP/TLS hostname routing with a
   build-generated private sandbox CA.
+- [`0007-pqc-testing.md`](decisions/0007-pqc-testing.md) — test post-quantum
+  cryptography with one standard TLS engine, Blueprint-declared encryption
+  levels switched as environment state, protocol emulators instead of packaged
+  servers, and all assessment left to Operator.
 
 ## Adaptive simulation extension
 
@@ -89,6 +93,16 @@ required evidence-storage failures.
 PostgreSQL with pgvector, protocol interception, database-state and
 database-response injections, independent evidence/oracles, and coordinated
 snapshot/restore qualification.
+
+## Post-quantum cryptography testing
+
+[`pqc/`](pqc/README.md) defines the environment and observations Operator needs
+to test whether a target application is not compatible with, compatible with, or
+enforces post-quantum cryptography: the shared TLS layer and algorithm catalog,
+Blueprint-declared encryption levels and switching between them, handshake
+evidence, inbound TLS testing of conventional applications, protocol emulators,
+the Operator contract changes and end-to-end qualification. Interceptor records
+what happens; Operator assesses it.
 
 ## Change discipline
 

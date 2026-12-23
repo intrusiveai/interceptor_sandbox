@@ -300,7 +300,7 @@ func runCommand(arguments []string, stdout io.Writer) error {
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *directory == "" || len(allowedModels) == 0 {
+	if flags.NArg() != 0 || *directory == "" {
 		return errors.New("usage: interceptor run --environment <directory> --model-provider <type> --allow-model <model> [provider options]")
 	}
 	evidenceMaxBytes, err := evidence.ParseLimit(*evidenceLimit)
@@ -311,6 +311,26 @@ func runCommand(arguments []string, stdout io.Writer) error {
 	spoolMaxBytes, err := filemanagement.ParseSpoolLimit(limitValue)
 	if err != nil {
 		return err
+	}
+	_, seamReport, err := environment.Verify(*directory)
+	if err != nil {
+		return err
+	}
+	// An environment that declares no model endpoint runs with no model or
+	// embeddings option, and none may be supplied.
+	usesModel := seamReport.Blueprint.UsesModel()
+	if !usesModel {
+		var supplied []string
+		flags.Visit(func(option *flag.Flag) {
+			if modelRunOptions[option.Name] {
+				supplied = append(supplied, "--"+option.Name)
+			}
+		})
+		if len(supplied) != 0 {
+			return fmt.Errorf("the environment declares no model endpoint (application.launch.environment.%s), so it runs without model options; remove %s", environment.ModelEndpointVariable, strings.Join(supplied, ", "))
+		}
+	} else if len(allowedModels) == 0 {
+		return errors.New("usage: interceptor run --environment <directory> --model-provider <type> --allow-model <model> [provider options]")
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
@@ -340,17 +360,17 @@ func runCommand(arguments []string, stdout io.Writer) error {
 	if *seamConfig != "" && *credentialID == "" {
 		modelCredentialConfig = ""
 	}
-	apiKey, err := resolveProviderOptions(ctx, *providerType, *providerURL, *credentialEnvironment, modelCredentialConfig, *credentialID, *providerAuthMode, *production)
-	if err != nil {
-		return err
-	}
-	embeddingKey, err := embeddings.resolve(ctx, *production, resolveStoredCredential)
-	if err != nil {
-		return err
-	}
-	_, seamReport, err := environment.Verify(*directory)
-	if err != nil {
-		return err
+	var apiKey, embeddingKey string
+	if usesModel {
+		if apiKey, err = resolveProviderOptions(ctx, *providerType, *providerURL, *credentialEnvironment, modelCredentialConfig, *credentialID, *providerAuthMode, *production); err != nil {
+			return err
+		}
+		if embeddingKey, err = embeddings.resolve(ctx, *production, resolveStoredCredential); err != nil {
+			return err
+		}
+	} else {
+		// No provider is validated, resolved or contacted.
+		*providerType, *providerURL = "", ""
 	}
 	seams, err := httpsseam.Load(ctx, *seamConfig, seamReport.Blueprint.Network.HTTPSSeams, func(ctx context.Context, id string) (string, error) {
 		if *credentialConfig == "" {
@@ -375,6 +395,16 @@ func runCommand(arguments []string, stdout io.Writer) error {
 		FeedbackProfile: *feedbackProfile, SpoolMaxBytes: spoolMaxBytes, EvidenceMaxBytes: evidenceMaxBytes,
 	}, exportEvidence)
 	return err
+}
+
+// modelRunOptions are the run options that configure a model or embeddings
+// provider. --credential-config is not one: HTTPS seams use it too.
+var modelRunOptions = map[string]bool{
+	"model-provider": true, "provider-base-url": true, "model-api-key-env": true, "model-credential-id": true,
+	"aws-region": true, "aws-profile": true, "provider-api-version": true, "provider-auth": true, "allow-model": true,
+	"embeddings-provider": true, "embeddings-base-url": true, "embeddings-auth": true, "embeddings-credential-config": true,
+	"embeddings-credential-id": true, "embeddings-api-key-env": true, "embeddings-aws-region": true, "embeddings-aws-profile": true,
+	"allow-embedding-model": true,
 }
 
 func validateProviderOptions(providerType, providerURL, credentialEnvironment string) (string, error) {

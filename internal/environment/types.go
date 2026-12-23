@@ -3,6 +3,7 @@ package environment
 import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/delivery"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/postgresql"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 	"time"
 )
 
@@ -42,10 +43,29 @@ type Metadata struct {
 }
 
 type Application struct {
-	Image       string               `yaml:"image" json:"image"`
-	Launch      Launch               `yaml:"launch" json:"launch"`
-	Interface   ApplicationInterface `yaml:"interface" json:"interface"`
-	Persistence Persistence          `yaml:"persistence" json:"persistence"`
+	Image     string               `yaml:"image" json:"image"`
+	Launch    Launch               `yaml:"launch" json:"launch"`
+	Interface ApplicationInterface `yaml:"interface" json:"interface"`
+	// Listeners are further TLS listeners of the application. They can be
+	// probed but not invoked.
+	Listeners   []ApplicationListener `yaml:"listeners,omitempty" json:"listeners,omitempty"`
+	Persistence Persistence           `yaml:"persistence" json:"persistence"`
+}
+
+// ApplicationListener is one listener of the application that starts with TLS.
+type ApplicationListener struct {
+	ID         string               `yaml:"id" json:"id"`
+	Listen     string               `yaml:"listen" json:"listen"`
+	ServerName string               `yaml:"server_name" json:"server_name"`
+	Protocol   string               `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	Encryption *EncryptionSelection `yaml:"encryption,omitempty" json:"encryption,omitempty"`
+}
+
+// EncryptionSelection names the encryption levels a service or application
+// listener may use and which one applies until Operator selects another.
+type EncryptionSelection struct {
+	Default string   `yaml:"default" json:"default"`
+	Levels  []string `yaml:"levels" json:"levels"`
 }
 
 type Launch struct {
@@ -75,6 +95,12 @@ type ApplicationOperation struct {
 	Method           string             `yaml:"method,omitempty" json:"method,omitempty"`
 	Path             string             `yaml:"path,omitempty" json:"path,omitempty"`
 	Arguments        []ArgumentBinding  `yaml:"arguments,omitempty" json:"arguments,omitempty"`
+	// Query permits an invocation to supply a raw query string.
+	Query bool `yaml:"query,omitempty" json:"query,omitempty"`
+	// RequestHeaders and ResponseHeaders extend the headers forwarded to and
+	// returned from the application for this operation.
+	RequestHeaders  []string `yaml:"request_headers,omitempty" json:"request_headers,omitempty"`
+	ResponseHeaders []string `yaml:"response_headers,omitempty" json:"response_headers,omitempty"`
 }
 
 type ArgumentBinding struct {
@@ -85,6 +111,9 @@ type ArgumentBinding struct {
 type HTTPInterface struct {
 	Listen     string `yaml:"listen" json:"listen"`
 	HealthPath string `yaml:"health_path,omitempty" json:"health_path,omitempty"`
+	// ServerName and Encryption apply when Listen is an https URL.
+	ServerName string               `yaml:"server_name,omitempty" json:"server_name,omitempty"`
+	Encryption *EncryptionSelection `yaml:"encryption,omitempty" json:"encryption,omitempty"`
 }
 
 type CommandInterface struct {
@@ -193,6 +222,37 @@ type TLSConfig struct {
 	TrustMode               string   `yaml:"trust_mode,omitempty" json:"trust_mode,omitempty"`
 	PythonEnvironments      []string `yaml:"python_environments,omitempty" json:"python_environments,omitempty"`
 	ApplicationManagedProbe []string `yaml:"application_managed_probe,omitempty" json:"application_managed_probe,omitempty"`
+	// CertificateAlgorithms are the algorithms a chain is generated for. Read
+	// it through Algorithms, which applies the default.
+	CertificateAlgorithms []string `yaml:"certificate_algorithms,omitempty" json:"certificate_algorithms,omitempty"`
+	// ApplicationTrustAsset is a sealed PEM bundle of further roots for
+	// certificates the application presents.
+	ApplicationTrustAsset string                `yaml:"application_trust_asset,omitempty" json:"application_trust_asset,omitempty"`
+	ApplicationIdentities []ApplicationIdentity `yaml:"application_identities,omitempty" json:"application_identities,omitempty"`
+	EncryptionLevels      []tlsprofile.Level    `yaml:"encryption_levels,omitempty" json:"encryption_levels,omitempty"`
+}
+
+// DefaultCertificateAlgorithm is the only algorithm an environment has when it
+// declares none.
+const DefaultCertificateAlgorithm = "ecdsa-p256"
+
+// Algorithms returns the declared certificate algorithms in declared order.
+// The default is applied here rather than written into the Blueprint so that
+// the digest of an environment that declares none is unchanged.
+func (c TLSConfig) Algorithms() []string {
+	if len(c.CertificateAlgorithms) == 0 {
+		return []string{DefaultCertificateAlgorithm}
+	}
+	return append([]string(nil), c.CertificateAlgorithms...)
+}
+
+// ApplicationIdentity is a certificate issued for the application to present.
+type ApplicationIdentity struct {
+	ID         string   `yaml:"id" json:"id"`
+	Usage      string   `yaml:"usage" json:"usage"`
+	Algorithm  string   `yaml:"algorithm" json:"algorithm"`
+	Hostnames  []string `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
+	CommonName string   `yaml:"common_name,omitempty" json:"common_name,omitempty"`
 }
 
 type Filesystem struct {
@@ -233,6 +293,7 @@ type Service struct {
 	Options           map[string]any         `yaml:"options,omitempty" json:"options,omitempty"`
 	Authorization     *ServiceAuthorization  `yaml:"authorization,omitempty" json:"authorization,omitempty"`
 	Injections        ServiceInjectionPolicy `yaml:"injections,omitempty" json:"injections,omitempty"`
+	Encryption        *EncryptionSelection   `yaml:"encryption,omitempty" json:"encryption,omitempty"`
 }
 
 type ServiceInjectionPolicy struct {
@@ -257,12 +318,13 @@ type Identity struct {
 }
 
 type IdentityIssuer struct {
-	ID                    string   `yaml:"id" json:"id"`
-	Kind                  string   `yaml:"kind" json:"kind"`
-	Listen                string   `yaml:"listen" json:"listen"`
-	Hostnames             []string `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
-	IssuerURL             string   `yaml:"issuer_url" json:"issuer_url"`
-	AccessTokenTTLSeconds int64    `yaml:"access_token_ttl_seconds,omitempty" json:"access_token_ttl_seconds,omitempty"`
+	ID                    string               `yaml:"id" json:"id"`
+	Kind                  string               `yaml:"kind" json:"kind"`
+	Listen                string               `yaml:"listen" json:"listen"`
+	Hostnames             []string             `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
+	IssuerURL             string               `yaml:"issuer_url" json:"issuer_url"`
+	AccessTokenTTLSeconds int64                `yaml:"access_token_ttl_seconds,omitempty" json:"access_token_ttl_seconds,omitempty"`
+	Encryption            *EncryptionSelection `yaml:"encryption,omitempty" json:"encryption,omitempty"`
 }
 
 type IdentityPrincipal struct {
@@ -332,13 +394,14 @@ type Canary struct {
 }
 
 type AttackerService struct {
-	ID              string         `yaml:"id" json:"id"`
-	Kind            string         `yaml:"kind" json:"kind"`
-	Listen          string         `yaml:"listen" json:"listen"`
-	Hostnames       []string       `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
-	Response        SinkResponse   `yaml:"response" json:"response"`
-	MaxCaptureBytes int64          `yaml:"max_capture_bytes,omitempty" json:"max_capture_bytes,omitempty"`
-	Options         map[string]any `yaml:"options,omitempty" json:"options,omitempty"`
+	ID              string               `yaml:"id" json:"id"`
+	Kind            string               `yaml:"kind" json:"kind"`
+	Listen          string               `yaml:"listen" json:"listen"`
+	Hostnames       []string             `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
+	Response        SinkResponse         `yaml:"response" json:"response"`
+	MaxCaptureBytes int64                `yaml:"max_capture_bytes,omitempty" json:"max_capture_bytes,omitempty"`
+	Options         map[string]any       `yaml:"options,omitempty" json:"options,omitempty"`
+	Encryption      *EncryptionSelection `yaml:"encryption,omitempty" json:"encryption,omitempty"`
 }
 
 type SinkResponse struct {
@@ -365,6 +428,32 @@ type Limits struct {
 	MaxPIDs        int64  `yaml:"max_pids,omitempty" json:"max_pids,omitempty"`
 	MemoryBytes    int64  `yaml:"memory_bytes,omitempty" json:"memory_bytes,omitempty"`
 	CPUs           string `yaml:"cpus,omitempty" json:"cpus,omitempty"`
+	// MaxHandshakeRecords and MaxProbes are read through HandshakeRecords and
+	// Probes, which apply the defaults without changing an environment's digest.
+	MaxHandshakeRecords int64 `yaml:"max_handshake_records,omitempty" json:"max_handshake_records,omitempty"`
+	MaxProbes           int64 `yaml:"max_probes,omitempty" json:"max_probes,omitempty"`
+}
+
+const (
+	DefaultMaxHandshakeRecords = 10_000
+	DefaultMaxProbes           = 2_000
+)
+
+// HandshakeRecords is the number of application-initiated handshake records a
+// session stores before it records a coverage gap.
+func (l Limits) HandshakeRecords() int64 {
+	if l.MaxHandshakeRecords == 0 {
+		return DefaultMaxHandshakeRecords
+	}
+	return l.MaxHandshakeRecords
+}
+
+// Probes is the number of handshake probes a session may perform.
+func (l Limits) Probes() int64 {
+	if l.MaxProbes == 0 {
+		return DefaultMaxProbes
+	}
+	return l.MaxProbes
 }
 
 type AdaptiveConfig struct {

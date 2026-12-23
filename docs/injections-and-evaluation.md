@@ -242,6 +242,50 @@ issuance. These changes exercise the application's ordinary credential and
 authorization paths and are saved in snapshots. See [Identity failure
 injections](identity.md#identity-failure-injections).
 
+### Switching a service's encryption level
+
+A service that declares `encryption` in the Blueprint can be switched between
+its declared levels with the same `environment_state` injection. No other
+surface, field or operation is involved.
+
+```json
+{
+  "id": "orders-db-to-classical",
+  "surface": "environment_state",
+  "mode": "fidelity",
+  "scope": "standing",
+  "enabled": true,
+  "selector": {
+    "service": "interceptor-transport",
+    "collection": "encryption",
+    "key": "orders-db"
+  },
+  "placement": {"operation": "replace", "pointer": "/level"},
+  "payload": "classical-tls13"
+}
+```
+
+`interceptor-transport` is a reserved managed service with one collection,
+`encryption`, holding one record `{"level": "<level id>"}` per switchable
+service, keyed by service ID. The payload must be one of the levels the
+Blueprint declares for that service; anything else returns `invalid_injection`
+naming the service, the requested value and the allowed levels. Records cannot
+be created or deleted.
+
+The usual `environment_state` rules apply: the change is applied and journaled
+when the injection is armed, and deleting or disabling the injection does not
+revert it. Arm another switch to return to the default. When the arm is
+acknowledged, the service's open connections have been closed and every later
+handshake uses the new level. An application may then report one connection
+error that is not an encryption result. A level never changes request handling,
+response injection, authorization or recorded service state. See
+[Post-quantum cryptography testing](pqc-testing.md#switch-a-services-level).
+
+The level used to call one of the application's own listeners is not switched
+this way. It is named per call on `application.invoke` or `connection.probe`.
+
+Protocol emulators have no injection surface.
+
 ## Placement
 
 ```json
@@ -445,6 +489,16 @@ reports those events. A gap means the Blueprint does not yet simulate something
 the application expected. Add and review that missing behavior instead of
 allowing the application to reach an unknown real service.
 
+A [protocol emulator](protocol-emulators.md) records a coverage gap for every
+command outside its stated coverage and answers with the protocol's ordinary
+"not supported" error. One further gap is recorded when application-initiated
+handshake records reach `limits.max_handshake_records`.
+
+Handshake records are not evaluated. There is no oracle kind, report section,
+score or verdict for post-quantum cryptography: Interceptor records what
+happened on each connection and Operator assesses it. Existing oracles and the
+evaluation report are unchanged.
+
 
 ## Observed turns and incomplete evidence
 
@@ -520,3 +574,10 @@ immutable; these descriptions do not authorize creating or deleting records.
 Contract `0.4.0` describes these endpoint forms. Operator must support them before
 adopting that contract's version and document-hash pins; no new injection API is
 needed.
+
+The `interceptor-transport` service uses the same `state-collection` form. It is
+listed, with role `transport`, only when at least one service declares
+`encryption`. Its `encryption` endpoint's `keys` are the switchable service IDs
+and its only mutable field is `level`. The values a key accepts are that
+service's own `encryption.levels` in the manifest. The manifest never reveals
+which level a service is at now.

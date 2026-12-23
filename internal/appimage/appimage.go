@@ -39,12 +39,37 @@ type Lock struct {
 	ConstructedAt        time.Time `json:"constructed_at"`
 }
 
+// LockSchemaVersion advances whenever the stored material or the lock's field
+// set changes. A wrapper built under another version must be rebuilt.
+const LockSchemaVersion = 2
+
 type TLSLock struct {
-	TrustMode               string   `json:"trust_mode"`
-	Hostnames               []string `json:"hostnames"`
-	RootCertificateDigest   string   `json:"root_certificate_digest"`
-	ServerCertificateDigest string   `json:"server_certificate_digest"`
-	ServerPrivateKeyDigest  string   `json:"server_private_key_digest"`
+	TrustMode        string         `json:"trust_mode"`
+	Hostnames        []string       `json:"hostnames"`
+	RootBundleDigest string         `json:"root_bundle_digest"`
+	Chains           []ChainLock    `json:"chains"`
+	Identities       []IdentityLock `json:"identities,omitempty"`
+}
+
+// ChainLock records the digests of one algorithm's root, leaves and keys.
+type ChainLock struct {
+	Algorithm               string `json:"algorithm"`
+	RootCertificateDigest   string `json:"root_certificate_digest"`
+	ServerCertificateDigest string `json:"server_certificate_digest"`
+	ServerPrivateKeyDigest  string `json:"server_private_key_digest"`
+	CallerCertificateDigest string `json:"caller_certificate_digest"`
+	CallerPrivateKeyDigest  string `json:"caller_private_key_digest"`
+}
+
+// IdentityLock records one certificate issued for the application.
+type IdentityLock struct {
+	ID                string   `json:"id"`
+	Usage             string   `json:"usage"`
+	Algorithm         string   `json:"algorithm"`
+	Hostnames         []string `json:"hostnames,omitempty"`
+	CommonName        string   `json:"common_name,omitempty"`
+	CertificateDigest string   `json:"certificate_digest"`
+	PrivateKeyDigest  string   `json:"private_key_digest"`
 }
 
 func LockPath(dataRoot string, blueprint *environment.Blueprint) string {
@@ -124,9 +149,8 @@ func Build(ctx context.Context, directory, dataRoot, tag, version string, docker
 	}
 	var material tlsMaterial
 	var tlsLock *TLSLock
-	if report.Blueprint.Network.TLS.Enabled {
-		hostnames := simulatedHostnames(report.Blueprint)
-		material, err = generateTLSMaterial(time.Now().UTC(), hostnames)
+	if report.Blueprint.UsesTLSMaterial() {
+		material, err = generateTLSMaterial(time.Now().UTC(), report.Blueprint)
 		if err != nil {
 			return Lock{}, fmt.Errorf("generate sandbox TLS material: %w", err)
 		}
@@ -138,7 +162,7 @@ func Build(ctx context.Context, directory, dataRoot, tag, version string, docker
 		if err := os.MkdirAll(filepath.Dir(publicCA), 0755); err != nil {
 			return Lock{}, err
 		}
-		if err := os.WriteFile(publicCA, material.ca, 0444); err != nil {
+		if err := os.WriteFile(publicCA, material.bundle, 0444); err != nil {
 			return Lock{}, err
 		}
 		// Creation modes are filtered by the caller's umask. Normalize only
@@ -181,7 +205,7 @@ func Build(ctx context.Context, directory, dataRoot, tag, version string, docker
 				dockerfile += "USER " + user + "\n"
 			}
 		}
-		tlsLock = &TLSLock{TrustMode: report.Blueprint.Network.TLS.TrustMode, Hostnames: hostnames, RootCertificateDigest: digest.Bytes(material.ca), ServerCertificateDigest: digest.Bytes(material.certificate), ServerPrivateKeyDigest: digest.Bytes(material.privateKey)}
+		tlsLock = tlsLockFor(report.Blueprint, material)
 	}
 	dockerfile += "ENTRYPOINT [\"/usr/local/bin/interceptor\"]\n"
 	if err := os.WriteFile(filepath.Join(temporary, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
@@ -195,7 +219,7 @@ func Build(ctx context.Context, directory, dataRoot, tag, version string, docker
 		return Lock{}, err
 	}
 	lock := Lock{
-		SchemaVersion: 1, EnvironmentDigest: environmentLock.EnvironmentDigest,
+		SchemaVersion: LockSchemaVersion, EnvironmentDigest: environmentLock.EnvironmentDigest,
 		SourceImage: report.Blueprint.Application.Image, SourceDigest: environmentLock.ApplicationDigest,
 		WrapperImage: tag, WrapperDigest: wrapperDigest, InterceptorVersion: version,
 		InterceptorBinary: digest.Bytes(binary), BlueprintSchema: report.Blueprint.APIVersion,
@@ -207,7 +231,7 @@ func Build(ctx context.Context, directory, dataRoot, tag, version string, docker
 	if databaseCopy != "" {
 		lock.PostgreSQLUID = os.Getuid()
 	}
-	if report.Blueprint.Network.TLS.Enabled {
+	if report.Blueprint.UsesTLSMaterial() {
 		if err := persistTLSMaterial(dataRoot, report.Blueprint, material); err != nil {
 			return Lock{}, fmt.Errorf("persist sandbox TLS material: %w", err)
 		}
@@ -223,6 +247,14 @@ func Load(path string) (Lock, error) {
 	if err != nil {
 		return Lock{}, err
 	}
+	// Read the schema version first so a wrapper built by an earlier release is
+	// reported as such rather than as an unknown field.
+	var header struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(data, &header); err == nil && header.SchemaVersion != LockSchemaVersion {
+		return Lock{}, fmt.Errorf("application wrapper lock has schema version %d and this release requires %d; rebuild the wrapper with interceptor app build", header.SchemaVersion, LockSchemaVersion)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var lock Lock
@@ -232,11 +264,23 @@ func Load(path string) (Lock, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return Lock{}, errors.New("application lock contains trailing JSON")
 	}
-	if lock.SchemaVersion != 1 || lock.WrapperImage == "" || !digest.Valid(lock.WrapperDigest) || !digest.Valid(lock.SourceDigest) || !digest.Valid(lock.EnvironmentDigest) || !digest.Valid(lock.InterceptorBinary) {
+	if lock.SchemaVersion != LockSchemaVersion || lock.WrapperImage == "" || !digest.Valid(lock.WrapperDigest) || !digest.Valid(lock.SourceDigest) || !digest.Valid(lock.EnvironmentDigest) || !digest.Valid(lock.InterceptorBinary) {
 		return Lock{}, errors.New("invalid application lock")
 	}
-	if lock.TLS != nil && (lock.TLS.TrustMode == "" || len(lock.TLS.Hostnames) == 0 || !digest.Valid(lock.TLS.RootCertificateDigest) || !digest.Valid(lock.TLS.ServerCertificateDigest) || !digest.Valid(lock.TLS.ServerPrivateKeyDigest)) {
-		return Lock{}, errors.New("invalid application TLS lock")
+	if lock.TLS != nil {
+		if lock.TLS.TrustMode == "" || len(lock.TLS.Hostnames) == 0 || !digest.Valid(lock.TLS.RootBundleDigest) || len(lock.TLS.Chains) == 0 {
+			return Lock{}, errors.New("invalid application TLS lock")
+		}
+		for _, chain := range lock.TLS.Chains {
+			if chain.Algorithm == "" || !digest.Valid(chain.RootCertificateDigest) || !digest.Valid(chain.ServerCertificateDigest) || !digest.Valid(chain.ServerPrivateKeyDigest) || !digest.Valid(chain.CallerCertificateDigest) || !digest.Valid(chain.CallerPrivateKeyDigest) {
+				return Lock{}, errors.New("invalid application TLS lock")
+			}
+		}
+		for _, identity := range lock.TLS.Identities {
+			if identity.ID == "" || !digest.Valid(identity.CertificateDigest) || !digest.Valid(identity.PrivateKeyDigest) {
+				return Lock{}, errors.New("invalid application TLS lock")
+			}
+		}
 	}
 	return lock, nil
 }

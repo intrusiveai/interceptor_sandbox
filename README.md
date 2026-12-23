@@ -35,6 +35,14 @@ and Responses, Azure OpenAI, Anthropic, Gemini/Vertex, Bedrock Converse, and Lit
 routes. See [application integration](docs/application-integration.md) and
 [model providers](docs/model-providers.md) for the supported combinations.
 
+Interceptor can also exercise an application's encrypted connections. Simulated
+services, including emulated MySQL, LDAP, Kafka, Redis, MongoDB and gRPC, can
+run at declared encryption levels such as post-quantum only, classical TLS or
+none, and every handshake is recorded. Interceptor reports what happened;
+whether an application is ready for post-quantum cryptography is assessed by
+Operator. An application tested this way does not need to use a model. See
+[post-quantum cryptography testing](docs/pqc-testing.md).
+
 ## Getting started
 
 You need a running local Docker installation and an application image matching
@@ -50,7 +58,7 @@ See [release installation](docs/getting-started.md#install-a-release).
 ### 1. Build the CLI
 
 For source development and the Go-based reference walkthrough below, install
-**Go 1.26.5** and run from this repository:
+**Go 1.27.3** and run from this repository:
 
 ```sh
 make build
@@ -166,6 +174,8 @@ snapshots and the evidence needed for later evaluation. See
 - [Documentation index](docs/README.md) and [CLI reference](docs/cli-reference.md)
 - [Environment Blueprint reference](docs/environment-blueprint.md)
 - [Injections and evaluation](docs/injections-and-evaluation.md)
+- [Post-quantum cryptography testing](docs/pqc-testing.md) and
+  [protocol emulators](docs/protocol-emulators.md)
 - [Snapshots and restore](docs/snapshots-and-restore.md)
 - [Model providers and filtering evidence](docs/model-providers.md)
 - [Security model](docs/security.md)

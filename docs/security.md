@@ -51,7 +51,47 @@ explicit HTTPS seams use separate host-owned fixed-origin bindings. A build-gene
 declared hostnames. Only the public CA enters the wrapper image. The server
 private key is stored under the private host data root and mounted read-only in
 a supervisor-only directory. The CA signing key is discarded after issuance.
-TLS requires version 1.2 or newer, and mismatched SNI/Host requests fail closed.
+TLS requires version 1.2 or newer unless a declared encryption level says
+otherwise, and mismatched SNI/Host requests fail closed.
+
+### Encryption levels are test settings
+
+A Blueprint may declare [encryption levels](pqc-testing.md) that deliberately
+weaken or remove the encryption of a simulated service: TLS 1.0, CBC cipher
+suites, static RSA key exchange, no encryption offered, or every handshake
+refused. This is the point of the feature and is safe only because of where it
+applies:
+
+- A level applies only to connections between the application and Interceptor
+  inside the session container, which has no general network. It never applies
+  to host-side TLS: the model connector, HTTPS seams and credential stores keep
+  their own verified TLS and are unaffected.
+- A level is part of the sealed, reviewed Blueprint. A runtime switch can select
+  only a level the Blueprint declares for that service. The built-in default
+  level reproduces earlier behavior, so an environment that declares no level is
+  unchanged.
+- All credentials on these connections are synthetic.
+
+One chain is generated for each declared certificate algorithm: a root, a server
+certificate and a caller client certificate. Root private keys are discarded
+after signing; only public roots enter the wrapper. Certificates issued for the
+application to present (`application_identities`) are mounted read-only in a
+separate directory, `/run/interceptor-app-tls/<id>/`, and are the only private
+keys the application can read. The sandbox's own server and caller keys stay in
+the supervisor-only directory.
+
+Handshake records contain what any network peer of the connection could see:
+versions, algorithms, certificate fingerprints and alerts. They contain no
+private keys, session secrets, tokens, passwords or application payload. The
+stored client hello is the application's own unencrypted first message.
+
+Protocol emulators accept only synthetic accounts declared in the Blueprint,
+never forward anything, and hold no durable state. Passwords and authentication
+proofs are never recorded.
+
+Interceptor draws no security conclusion from a handshake. It records what was
+offered, negotiated or refused; assessing whether the application's behavior is
+acceptable is Operator's job.
 
 Dynamic attacker HTTP services are still sealed loopback destinations. Runtime
 injection may change only a successful response body; it cannot add a listener,
@@ -158,6 +198,10 @@ back or enabling container networking when the socket cannot be reached.
 - Interceptor observes declared HTTP/MCP boundaries and model client-tool
   results; it does not interpose on arbitrary descendant process execution or
   private stdout pipes.
+- Handshake observations describe the software inside the tested image.
+  Encryption terminated by a load balancer, gateway or service mesh outside the
+  image is not covered. The algorithms and properties that cannot be tested are
+  listed in the [PQC testing limits](pqc-testing.md#limits).
 
 Run Interceptor on a dedicated development machine or appropriately isolated CI
 worker when the target image is not trusted. Keep Docker, the host OS, and the

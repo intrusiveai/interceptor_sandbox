@@ -3,7 +3,6 @@ package sandboxd
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +11,11 @@ import (
 	"sort"
 	"time"
 
-	"github.com/intrusive-ai/interceptor-sandbox/internal/appimage"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/environment"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/postgresql"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/recording"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/statejournal"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 )
 
 func (s *Server) startDatabase(def environment.Service) error {
@@ -24,10 +23,6 @@ func (s *Server) startDatabase(def environment.Service) error {
 		s.databases = map[string]*postgresql.Engine{}
 		s.databaseProxies = map[string]*postgresql.Proxy{}
 		s.databaseOracleBase = map[string]json.RawMessage{}
-	}
-	cert, err := tls.LoadX509KeyPair(appimage.ContainerTLSCertificate, appimage.ContainerTLSPrivateKey)
-	if err != nil {
-		return err
 	}
 	transactions, err := statejournal.VerifyFile(s.paths.Journal)
 	if err != nil {
@@ -72,13 +67,13 @@ func (s *Server) startDatabase(def environment.Service) error {
 	if err = s.captureDatabaseOracles(ctx, def.ID, "baseline"); err != nil {
 		return err
 	}
-	proxy := &postgresql.Proxy{Engine: e, TLS: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, Injections: s.injections, Observe: s.observeRequest, Failure: func(error) { _ = s.evidenceError() }, After: func(ctx context.Context) error { return s.captureDatabaseOracles(ctx, def.ID, "application") }}
+	proxy := &postgresql.Proxy{Engine: e, Layer: s.transport, Target: tlsprofile.Target{Interface: def.ID, Protocol: "postgresql", Start: tlsprofile.StartUpgrade}, Injections: s.injections, Observe: s.observeRequest, Failure: func(error) { _ = s.evidenceError() }, After: func(ctx context.Context) error { return s.captureDatabaseOracles(ctx, def.ID, "application") }}
 	if err = proxy.Start(def.Listen); err != nil {
 		return err
 	}
 	// The hostname participates in closed DNS and the existing TLS trust probe,
 	// while ordinary HTTP requests have no database operation route.
-	s.registerHostRoutes(def.Hostnames, http.NotFoundHandler())
+	s.registerHostRoutes(def.ID, def.Hostnames, http.NotFoundHandler())
 	s.databaseProxies[def.ID] = proxy
 	return nil
 }

@@ -1,0 +1,10 @@
+server_version: "7.0.5"
+accounts:
+  - username: orders_app
+    password_credential: mongodb-password
+    auth_database: admin
+collections:
+  - database: orders
+    collection: orders
+    documents:
+      - {_id: o-1, status: SHIPPED}

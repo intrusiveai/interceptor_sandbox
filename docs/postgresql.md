@@ -62,6 +62,48 @@ Certifi configuration does not configure libpq. Authentication uses native
 SCRAM-SHA-256. Channel binding `require` is unsupported because the proxy
 terminates TLS; do not configure it. The private backend has no TCP listener.
 
+## Encryption levels
+
+The proxy's TLS goes through the same shared layer as every other simulated
+service, so a `postgresql` service may declare `encryption` and be switched
+between levels like any other. Without it the service runs at the built-in
+default level, as before.
+
+```yaml
+services:
+  - id: database
+    kind: postgresql
+    listen: 127.0.0.1:15432
+    hostnames: [database.sandbox.test]
+    encryption:
+      default: pq
+      levels: [pq, classical-tls13, no-encryption, unavailable]
+    postgresql:
+      database: support
+      roles:
+        - {name: agent, password: synthetic-password}
+      schema: [assets/schema.sql]
+```
+
+- Encryption starts by upgrade, with PostgreSQL's ordinary encryption request.
+  Each TLS handshake, and each session attempted without one, produces one
+  handshake record.
+- At a `withhold` level the proxy answers the encryption request with a
+  refusal. A client that then starts its session unencrypted is served and
+  recorded as `plaintext`. One that disconnects is recorded as
+  `plaintext_declined`. What the driver does is decided by its own setting, for
+  example `PGSSLMODE`.
+- At a level that negotiates, a session started without encryption keeps its
+  existing rejection and is also recorded as `plaintext_rejected`.
+- A GSSAPI encryption request is answered with a refusal, and the client may
+  then ask for TLS on the same connection.
+- A level switch closes the proxy's client connections. Their database sessions
+  end as on an ordinary disconnect and pools reconnect at the new level.
+
+Levels affect only the connection's encryption. Database injections, oracles,
+evidence and restore are unchanged. See
+[Post-quantum cryptography testing](pqc-testing.md).
+
 ## Limits and compatibility
 
 | Field | Default | Allowed range |
@@ -211,4 +253,7 @@ license assets; the native database is assembled during `app build`.
 
 Go protocol-client dependency notices accompany the existing `LICENSE` file in
 CLI archives and `/usr/local/share/interceptor/licenses/PostgreSQL-client.txt`
-in wrappers, including wrappers that do not declare a database.
+in wrappers, including wrappers that do not declare a database. The same file
+also carries the gRPC (Apache-2.0) and Protocol Buffers (BSD-3-Clause) notices
+for the libraries the `grpc_fixture` [protocol emulator](protocol-emulators.md)
+is built on.

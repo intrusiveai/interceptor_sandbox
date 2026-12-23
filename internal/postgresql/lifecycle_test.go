@@ -97,7 +97,7 @@ func startLifecycle(t *testing.T, timeout int, after func(context.Context) error
 		}
 		peer <- c
 	}()
-	p := &Proxy{Engine: e, TLS: serverTLS, After: after}
+	p := &Proxy{Engine: e, Layer: serverTLS, Target: testTarget, After: after}
 	if err = p.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

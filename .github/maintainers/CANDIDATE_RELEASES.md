@@ -505,6 +505,15 @@ test carries Interceptor's generated four-platform entry through candidate
 replacement, promotion, and retry with that actual publisher. Local tests do not
 publish or configure GitHub, AWS, the releases service, or the public website.
 
+## Post-quantum cryptography qualification
+
+`scripts/qualify_pqc.py` runs the targets in `examples/pqc-reference` against an
+extracted release CLI or a development build; CI runs it against the packaged
+Linux archives. It takes `--cli`, `--client` (the built
+`examples/local-api-smoke`), a new `--output` directory, and optionally
+`--target` and `--transport`. Use the default spool transport with Docker
+Desktop.
+
 ## Nonpublishing release-archive qualification
 
 Use a working branch whose name does **not** start with `candidate-v`. Push only
@@ -568,7 +577,7 @@ in the standard public documentation or release archives.
    with the complete new export and its provenance manifest. Do not edit vendor
    files in place or install only the shell script. Adapt the workflow example
    while retaining Interceptor's actual-release and promotion checks.
-3. Run `make test`. Go 1.26.5, Bash, jq, curl, and Python 3 are required locally;
+3. Run `make test`. Go 1.27.3, Bash, jq, curl, and Python 3 are required locally;
    publication additionally needs AWS CLI v2 with conditional `put-object`.
 4. Review and commit the bundle, workflow, and any updated setup instructions.
    Include them in the candidate before its publishing tag is built. An existing

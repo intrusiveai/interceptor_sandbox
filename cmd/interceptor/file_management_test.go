@@ -12,6 +12,8 @@ func TestRunSpoolFlagOverridesEnvironment(t *testing.T) {
 	if err := runCommand(base, io.Discard); err == nil || !strings.Contains(err.Error(), "spool-max-bytes") {
 		t.Fatal("invalid environment quota not rejected", err)
 	}
+	// Provider options are checked once the environment is known to use a model.
+	base[1] = sealedModelEnvironment(t)
 	if err := runCommand(append(base, "--spool-max-bytes", "1048576"), io.Discard); err == nil || !strings.Contains(err.Error(), "unsupported model provider") {
 		t.Fatal("flag did not override environment", err)
 	}
