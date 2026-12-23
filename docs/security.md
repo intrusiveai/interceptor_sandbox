@@ -16,7 +16,7 @@ Trusted in the MVP:
 - the `interceptor` host binary and its data root;
 - the in-container supervisor and wrapper image construction;
 - the Docker daemon and host kernel;
-- the reviewed Sealed Environment; and
+- the Sealed Environment, whether or not a person has reviewed it; and
 - other processes running as the same local OS user, because they can reach the
   unauthenticated loopback APIs or local data.
 

@@ -92,9 +92,6 @@ func Validate(directory string) (*ValidationReport, error) {
 	if strings.TrimSpace(blueprint.Metadata.Version) == "" {
 		add(errors.New("metadata.version is required"))
 	}
-	if strings.TrimSpace(blueprint.Metadata.ReviewedBy) == "" || blueprint.Metadata.ReviewedAt.IsZero() {
-		add(errors.New("metadata.reviewed_by and metadata.reviewed_at are required before sealing"))
-	}
 	if _, err := ApplicationDigest(blueprint.Application.Image); err != nil {
 		add(err)
 	}

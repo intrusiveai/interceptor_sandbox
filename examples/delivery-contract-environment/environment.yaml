@@ -3,8 +3,6 @@ kind: Environment
 metadata:
   name: delivery-contract-example
   version: 0.1.0
-  reviewed_by: synthetic-example-not-production-review
-  reviewed_at: 2026-09-11T00:00:00Z
 application:
   image: example/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
   launch:

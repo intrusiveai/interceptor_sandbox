@@ -39,7 +39,7 @@ def qualify(cli, client, output, image, transport, oracles_only=False):
         (blueprint / 'assets/seed/seed.txt').chmod(0o600)
         record = {
             'api_version': 'interceptor.dev/v1alpha1', 'kind': 'Environment',
-            'metadata': {'name':'private-snapshot-qa', 'version':'1', 'reviewed_by':'qualification', 'reviewed_at':'2026-11-10T00:00:00Z'},
+            'metadata': {'name':'private-snapshot-qa', 'version':'1'},
             'application': {'image': image + '@' + image_id,
                 'launch': {'command':['/usr/local/bin/python3','/environment/probe/probe.py'], 'workdir':'/tmp',
                           'environment':{'MODEL_BASE_URL':'http://127.0.0.1:18080/v1','PYTHONDONTWRITEBYTECODE':'1'}},

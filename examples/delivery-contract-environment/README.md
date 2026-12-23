@@ -1,9 +1,9 @@
 # Delivery-contract authoring example
 
 This is synthetic offline validation/capability data, not a runnable approved
-target. The all-zero image digest and review identity are placeholders. Before
-running a real target, replace the application image, launch/interface settings,
-input contract and review metadata with the actual reviewed application values.
+target. The all-zero image digest is a placeholder. Before running a real target,
+replace the application image, launch/interface settings and input contract with
+the application's actual values.
 
 ```sh
 interceptor environment validate examples/delivery-contract-environment

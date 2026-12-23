@@ -1324,16 +1324,13 @@ func initializeBlueprint(directory string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	template := strings.ReplaceAll(`api_version: interceptor.dev/v1alpha1
+	template := `api_version: interceptor.dev/v1alpha1
 kind: Environment
 
 metadata:
   name: example-agent
   version: 0.1.0
   description: Minimal synthetic environment
-  reviewed_by: local-operator
-  reviewed_at: REVIEWED_AT
 
 application:
   image: example/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -1368,7 +1365,7 @@ limits:
   max_wall_seconds: 3600
   max_snapshots: 20
   max_blob_bytes: 104857600
-`, "REVIEWED_AT", now)
+`
 	return fsutil.WriteFile(path, []byte(template), 0o640)
 }
 
