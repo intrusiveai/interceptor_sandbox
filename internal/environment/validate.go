@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/intrusive-ai/interceptor-sandbox/internal/digest"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/emulators/kinds"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/services"
 )
 
@@ -114,13 +115,15 @@ func Validate(directory string) (*ValidationReport, error) {
 			add(fmt.Errorf("application environment variable %q contains forbidden control characters", name))
 		}
 	}
-	modelBaseURL, hasModelBaseURL := blueprint.Application.Launch.Environment["MODEL_BASE_URL"]
-	if !hasModelBaseURL {
-		add(errors.New("application.launch.environment must declare MODEL_BASE_URL for the inference proxy"))
-	} else {
+	// An application that uses no model declares no MODEL_BASE_URL; the model
+	// proxy and connector are then not started.
+	if modelBaseURL, declared := blueprint.Application.Launch.Environment["MODEL_BASE_URL"]; declared {
 		add(validateLoopbackURL("application.launch.environment.MODEL_BASE_URL", modelBaseURL))
 	}
 	for _, err := range validateApplicationInterface(blueprint.Application.Interface) {
+		add(err)
+	}
+	for _, err := range validateRequestShapes(blueprint) {
 		add(err)
 	}
 	if blueprint.Application.Interface.External != nil && blueprint.Application.Interface.External.ConfigAsset != "" {
@@ -275,8 +278,16 @@ func Validate(directory string) (*ValidationReport, error) {
 	for i, service := range blueprint.Services {
 		prefix := fmt.Sprintf("services[%d]", i)
 		add(validateID(prefix+".id", service.ID, serviceIDs))
-		if service.Kind != "fixture_http" && service.Kind != "stateful_http" && service.Kind != "mcp_http" && service.Kind != "postgresql" {
+		_, emulator := kinds.ByName(service.Kind)
+		if service.Kind != "fixture_http" && service.Kind != "stateful_http" && service.Kind != "mcp_http" && service.Kind != "postgresql" && !emulator {
 			add(fmt.Errorf("%s.kind %q is unsupported", prefix, service.Kind))
+		}
+		if emulator {
+			emulatorAssets, failures := validateEmulator(root, prefix, blueprint, service)
+			assetSources = append(assetSources, emulatorAssets...)
+			for _, failure := range failures {
+				add(failure)
+			}
 		}
 		add(validateListen(prefix+".listen", service.Listen, listens, service.ID))
 		add(validateHostnames(prefix, service.Hostnames, hostnames, service.ID))
@@ -384,6 +395,21 @@ func Validate(directory string) (*ValidationReport, error) {
 			add(fmt.Errorf("%s.max_capture_bytes must not be negative", prefix))
 		}
 	}
+	transportIDs := map[string]string{}
+	for i, service := range blueprint.Services {
+		transportIDs[service.ID] = fmt.Sprintf("services[%d]", i)
+	}
+	for i, service := range blueprint.AttackerServices {
+		transportIDs[service.ID] = fmt.Sprintf("attacker_services[%d]", i)
+	}
+	for i, issuer := range blueprint.Identity.Issuers {
+		transportIDs[issuer.ID] = fmt.Sprintf("identity.issuers[%d]", i)
+	}
+	transportAssets, transportFailures := validateTransport(root, blueprint, transportIDs, listens)
+	assetSources = append(assetSources, transportAssets...)
+	for _, failure := range transportFailures {
+		add(failure)
+	}
 	seamIDs := map[string]struct{}{}
 	for i, seam := range blueprint.Network.HTTPSSeams {
 		prefix := fmt.Sprintf("network.https_seams[%d]", i)
@@ -401,7 +427,10 @@ func Validate(directory string) (*ValidationReport, error) {
 			add(errors.New("HTTPS seams require network DNS and TLS"))
 		}
 	}
-	if (blueprint.Network.DNS.Enabled || blueprint.Network.HTTP.Enabled || blueprint.Network.TLS.Enabled) && len(hostnames) == 0 {
+	// TLS alone may be enabled without a simulated hostname, for an environment
+	// that only tests the application's own TLS listeners.
+	inboundOnly := blueprint.Network.TLS.Enabled && !blueprint.Network.DNS.Enabled && !blueprint.Network.HTTP.Enabled && len(blueprint.ApplicationListeners()) > 0
+	if (blueprint.Network.DNS.Enabled || blueprint.Network.HTTP.Enabled || blueprint.Network.TLS.Enabled) && len(hostnames) == 0 && !inboundOnly {
 		add(errors.New("enabled network simulation requires at least one declared service hostname"))
 	}
 	if blueprint.Network.TLS.Enabled {
@@ -804,7 +833,7 @@ func validateApplicationInterface(value ApplicationInterface) []error {
 		if value.HTTP == nil {
 			add(errors.New("application.interface.http is required for kind http"))
 		} else {
-			add(validateLoopbackURL("application.interface.http.listen", value.HTTP.Listen))
+			add(validateInterfaceURL("application.interface.http.listen", value.HTTP.Listen))
 			if value.HTTP.HealthPath != "" && (!strings.HasPrefix(value.HTTP.HealthPath, "/") || path.Clean(value.HTTP.HealthPath) != value.HTTP.HealthPath) {
 				add(errors.New("application.interface.http.health_path must be a clean absolute path"))
 			}

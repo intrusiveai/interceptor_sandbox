@@ -40,6 +40,10 @@ Current decisions:
 - [`0006-closed-dns-and-local-tls.md`](decisions/0006-closed-dns-and-local-tls.md)
   — add authoritative loopback DNS and shared HTTP/TLS hostname routing with a
   build-generated private sandbox CA.
+- [`0007-pqc-testing.md`](decisions/0007-pqc-testing.md) — test post-quantum
+  cryptography with one standard TLS engine, Blueprint-declared encryption
+  levels switched as environment state, protocol emulators instead of packaged
+  servers, and all assessment left to Operator.
 
 ## Adaptive simulation extension
 

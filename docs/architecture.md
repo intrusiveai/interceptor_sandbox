@@ -63,7 +63,8 @@ There are two related container images:
 2. The **wrapper image** is built by `interceptor app build`. It starts from the
    application image, adds the Linux `interceptor` executable, and makes that
    executable the container entrypoint. When local TLS is enabled it also
-   contains the generated public sandbox CA, but no TLS private key.
+   contains the generated public sandbox CA bundle (one root for each declared
+   certificate algorithm), but no TLS private key.
 
 The build and startup sequence is:
 
@@ -122,7 +123,7 @@ The local interface is split across the host and container:
 | Owner | What it starts |
 | --- | --- |
 | Application process | Its native interface: local HTTP, one-shot command, stdin/stdout or REPL stream, Python/Node module, or external adapter protocol. |
-| `sandboxd` inside the container | The selected application-interface adapter, closed DNS resolver, HTTP/HTTPS hostname routers, simulated HTTP and MCP services, synthetic identity issuers, attacker sinks, the model proxy at `MODEL_BASE_URL`, and the private application/control bridge. |
+| `sandboxd` inside the container | The selected application-interface adapter, closed DNS resolver, HTTP/HTTPS hostname routers, simulated HTTP and MCP services, protocol emulators, synthetic identity issuers, attacker sinks, the model proxy at `MODEL_BASE_URL` (when the environment declares one), and the private application/control bridge. |
 | `interceptor run` on the host | Integrated localhost Operator API, target lifecycle, evidence export and fixed-provider model connector. |
 
 Typed native operations cross the private bridge to `sandboxd`. Model requests travel in the other direction: the
@@ -148,7 +149,8 @@ When enabled, standard application DNS uses UDP/TCP 53 on loopback. Declared
 names resolve to `127.0.0.1`; unknown names fail and create coverage evidence.
 A namespaced low-port setting lets the unprivileged supervisor bind ports
 53/80/443 without granting the application a network capability. HTTP routes
-by exact `Host`; HTTPS terminates TLS 1.2+ and requires matching SNI and `Host`.
+by exact `Host`; HTTPS terminates TLS and requires matching SNI and `Host`.
+Without declared encryption levels it accepts TLS 1.2 and 1.3, as before.
 
 The supervisor initially uses only the limited capabilities required to set
 identities and coordinate the application. The application runs as a non-root
@@ -236,6 +238,9 @@ the private bridge.
 
 ## Model data path
 
+An environment whose application declares no `MODEL_BASE_URL` has no model data
+path: `sandboxd` starts no model proxy and the host starts no model connector.
+
 1. The application calls the Blueprint's local-only `MODEL_BASE_URL`.
 2. The in-container proxy recognizes the supported native OpenAI/Azure,
    Anthropic Messages, Gemini/Vertex, Bedrock Converse, and LiteLLM routes. It
@@ -299,6 +304,41 @@ changes to identity grants, delegations, and issuer failure settings. Restore
 creates a new session from the approved starting point and reapplies only
 changes that were successfully recorded. See [Snapshots and
 restore](snapshots-and-restore.md).
+
+## Encrypted connections and handshake evidence
+
+Every TLS connection that Interceptor terminates for the application, and every
+TLS connection it opens to the application, goes through one shared layer built
+on the Go 1.27 standard TLS implementation. That layer owns encryption levels,
+certificates, the handshake and its record, so the HTTPS front door, managed
+PostgreSQL and every protocol emulator get the same encryption behavior and the
+same evidence.
+
+```text
+application client ──TLS──> shared layer ──> HTTPS front door (by SNI)
+                                         ──> PostgreSQL proxy, protocol emulators
+Interceptor (invoke, probe) ──shared layer──TLS──> application listener
+```
+
+- For each new connection the layer looks up the level currently in effect for
+  that service. Nothing caches a level across connections, and no service or
+  emulator holds encryption settings of its own.
+- A service's current level is a record in a reserved managed service,
+  `interceptor-transport`. Switching it is an ordinary journaled
+  `environment_state` change, so snapshots and restore carry it like any other
+  managed state. A switch closes the service's open connections.
+- The level used to call one of the application's own listeners is chosen per
+  call and is not stored.
+- The layer writes one handshake record per connection attempt, before protocol
+  code sees the connection. It records what happened and draws no conclusion
+  from it; Operator assesses the records.
+- Host-side TLS does not use this layer: the model connector, HTTPS seams and
+  credential stores are unchanged and produce no handshake records.
+
+Protocol emulators run inside `sandboxd` on their own loopback listeners, except
+`grpc_fixture`, which is served by hostname on the HTTPS front door. They hold no
+journaled state. See [Post-quantum cryptography testing](pqc-testing.md) and
+[Protocol emulators](protocol-emulators.md).
 
 ## Declared HTTPS egress
 

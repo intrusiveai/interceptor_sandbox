@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,6 +64,7 @@ func TestContractOperationsMatchPublicAPI(t *testing.T) {
 		seen["POST "+route] = true
 	}
 	schemas := v.Document["components"].(map[string]any)["schemas"].(map[string]any)
+	declared := schemas["adaptive.OperationRequest"].(map[string]any)["properties"].(map[string]any)["operation"].(map[string]any)["enum"].([]any)
 	for _, branch := range schemas["NativeRequest"].(map[string]any)["oneOf"].([]any) {
 		ref := branch.(map[string]any)["$ref"].(string)
 		variant := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
@@ -71,6 +73,11 @@ func TestContractOperationsMatchPublicAPI(t *testing.T) {
 		operation := header["operation"].(map[string]any)["const"].(string)
 		if seen[operation] || !want[operation] {
 			t.Errorf("duplicate or non-API operation %s", operation)
+		}
+		// A variant narrows the shared request header, so a name the header does
+		// not list makes the variant impossible to satisfy.
+		if !slices.Contains(declared, any(operation)) {
+			t.Errorf("operation %s is missing from the shared request header", operation)
 		}
 		if props["body"].(map[string]any)["$ref"] == nil || variant["x-response-schema"] == nil {
 			t.Errorf("untyped operation %s", operation)

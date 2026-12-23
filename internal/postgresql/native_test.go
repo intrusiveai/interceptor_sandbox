@@ -3,17 +3,11 @@ package postgresql
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -25,27 +19,30 @@ import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/injection"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/recording"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/statejournal"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
-func testTLS(t *testing.T) (*tls.Config, *tls.Config) {
+// testTLS returns the shared layer serving throwaway material at the default
+// encryption level, and a client configuration that trusts it.
+func testTLS(t *testing.T) (*tlsprofile.Layer, *tls.Config) {
 	t.Helper()
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "database.test"}, DNSNames: []string{"database.test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	files, err := tlsprofile.EphemeralChain("ecdsa-p256")
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, _ := x509.MarshalECPrivateKey(key)
-	cert, err := tls.X509KeyPair(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private}))
+	material, err := tlsprofile.NewMaterial([]tlsprofile.ChainFiles{files}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ca := x509.NewCertPool()
-	ca.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, &tls.Config{RootCAs: ca, ServerName: "database.test", MinVersion: tls.VersionTLS12}
+	ca.AppendCertsFromPEM(files.Root)
+	return &tlsprofile.Layer{Material: material}, &tls.Config{RootCAs: ca, ServerName: tlsprofile.EphemeralHostname, MinVersion: tls.VersionTLS12}
 }
+
+var testTarget = tlsprofile.Target{Interface: "database", Protocol: "postgresql", Start: tlsprofile.StartUpgrade}
+
 func TestNativePostgreSQL(t *testing.T) {
 	if os.Getenv("INTERCEPTOR_TEST_POSTGRES_BIN") == "" {
 		t.Skip("set INTERCEPTOR_TEST_POSTGRES_BIN to exercise packaged native engine")
@@ -86,7 +83,7 @@ func TestNativePostgreSQL(t *testing.T) {
 	defer e.Close()
 	manager := injection.NewManager(journal, rec)
 	serverTLS, clientTLS := testTLS(t)
-	p := &Proxy{Engine: e, TLS: serverTLS, Injections: manager}
+	p := &Proxy{Engine: e, Layer: serverTLS, Target: testTarget, Injections: manager}
 	if err = p.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

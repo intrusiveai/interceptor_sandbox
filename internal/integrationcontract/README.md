@@ -145,3 +145,24 @@ both the version and complete document hash. Keep model-to-application write
 confirmation separate from model-tool-result delivery to the model; neither
 mutation nor SDK failure proves tool execution. Recheck actual API/export traffic
 and the packaged SDK example when changing this boundary.
+
+Contract `0.6.0` adds the Operator interactions for post-quantum cryptography
+testing. `capabilities.read` gains `network.transport` (the TLS catalog and every
+encryption level's full definition), `listeners`, per-service `encryption`, the
+`interceptor-transport` state collection, per-operation request shapes,
+`limits.maximum_probes`, the `transport_handshake` feedback kind and the
+protocol-emulator service kinds. `injection.arm` keeps its schema: an
+`environment_state` injection on `interceptor-transport` switches a service's
+level. `application.invoke` gains optional `path_parameters`, `query` and
+`connection` inputs and returns the `connection` handshake record.
+`connection.probe` is a new operation, and `operation.status` returns its
+recorded result. `observation.read` and the evidence archive carry handshake
+records. The level definition and the handshake record are each defined once
+(`tlsprofile.Level`, `tlsprofile.Record`); the record's version, field set and
+omission rules are contract-relevant because Operator parses them. The contract
+describes observations only: no schema states whether an application is
+compatible with or enforces post-quantum cryptography, and none may be added.
+Blueprint fields, fixture formats, certificate generation, the toolchain and
+`interceptor run` options stay outside the contract. Operator treats unknown
+native enumeration values as incompatibilities, so it must be updated together
+with this release before adopting the new version/hash pins.

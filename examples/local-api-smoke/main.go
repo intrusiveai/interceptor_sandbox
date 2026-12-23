@@ -222,6 +222,7 @@ func main() {
 	root := flag.String("data-root", "", "optional host data root to check reference application state rollback")
 	customerSupport := flag.Bool("customer-support", false, "qualify the customer-support application")
 	postgresql := flag.Bool("postgresql", false, "qualify managed PostgreSQL")
+	pqcTarget := flag.String("pqc", "", "qualify examples/pqc-reference for this target: classical, compatible, enforced, fallback, openssl-classical or openssl-pq")
 	flag.Parse()
 	// No attach or target operation is sent until the API identity matches.
 	require(checkContract(client, "http://127.0.0.1:8080", "999.0.0", supportedContractSHA256) != nil, "contract mismatch was accepted")
@@ -242,6 +243,10 @@ func main() {
 	must(limitErr)
 	limit := min(*maximumEvidence, attached.EvidenceMaxBytes)
 	first := attached.Binding
+	if *pqcTarget != "" {
+		qualifyPQC(first, *output, limit, *pqcTarget)
+		return
+	}
 	if *privateOracles {
 		qualifyPrivateOracles(first, *output, limit)
 		return

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/intrusive-ai/interceptor-sandbox/internal/recording"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/session"
@@ -14,11 +15,18 @@ import (
 // executionWindows describe observation time, never causal provenance.
 // Pending requests keep the value captured at entry even after a window closes.
 type executionWindows struct {
-	mu        sync.Mutex
-	active    map[string]recording.Observation
-	pending   map[string]int
-	uncertain bool
+	mu      sync.Mutex
+	active  map[string]recording.Observation
+	pending map[string]int
+	// connections counts the pending ones that are connections whose handshake
+	// record is not stored yet.
+	connections map[string]int
+	uncertain   bool
 }
+
+// handshakeSettleTime bounds how long the end of an invocation waits for the
+// records of connections opened during it.
+const handshakeSettleTime = 2 * time.Second
 
 func (s *Server) beginInvocation(ctx context.Context, invocation applicationInvocation) (func(), error) {
 	s.windows.mu.Lock()
@@ -76,6 +84,49 @@ func (s *Server) observeRequest(ctx context.Context) (context.Context, func()) {
 			}
 		})
 	}
+}
+
+// observeConnection attributes a connection when it arrives, like any other
+// service ingress, so that its record belongs to the invocation that opened it
+// even when that invocation ends first.
+func (s *Server) observeConnection(ctx context.Context) (context.Context, func()) {
+	observed, finish := s.observeRequest(ctx)
+	id := recording.ObservationFrom(observed).TurnID
+	if id == "" {
+		return observed, finish
+	}
+	s.windows.mu.Lock()
+	if s.windows.connections == nil {
+		s.windows.connections = make(map[string]int)
+	}
+	s.windows.connections[id]++
+	s.windows.mu.Unlock()
+	var once sync.Once
+	return observed, func() {
+		once.Do(func() {
+			finish()
+			s.windows.mu.Lock()
+			defer s.windows.mu.Unlock()
+			if s.windows.connections[id]--; s.windows.connections[id] == 0 {
+				delete(s.windows.connections, id)
+			}
+		})
+	}
+}
+
+// evidencePartial reports whether an invocation that has just ended still lacks
+// evidence. A client learns that a handshake failed before the record of it is
+// stored, so those records are given a moment to arrive.
+func (s *Server) evidencePartial(id string) bool {
+	for deadline := time.Now().Add(handshakeSettleTime); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		s.windows.mu.Lock()
+		waiting := s.windows.connections[id] > 0
+		s.windows.mu.Unlock()
+		if !waiting {
+			break
+		}
+	}
+	return s.pendingEvidence(id)
 }
 
 func (s *Server) pendingEvidence(id string) bool {

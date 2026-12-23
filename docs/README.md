@@ -1,9 +1,10 @@
 # Interceptor Sandbox documentation
 
 Interceptor Sandbox is a local-first security test harness for deliberately
-onboarded agentic applications. This documentation describes the implemented
-MVP. The files in [`specs/`](../specs/) remain the normative product and design
-specification.
+onboarded applications: agentic applications that use a model, and conventional
+applications whose encrypted connections are to be tested. This documentation
+describes the implemented MVP. The files in [`specs/`](../specs/) remain the
+normative product and design specification.
 
 Start here:
 
@@ -29,6 +30,10 @@ Reference and operational guides:
 - [Local API reference](api-reference.md)
 - [Injections and evaluation](injections-and-evaluation.md)
 - [Simulated MCP services](mcp-services.md)
+- [Post-quantum cryptography testing](pqc-testing.md) — encryption levels,
+  switching them, probing the application's listeners, and handshake records.
+- [Protocol emulators](protocol-emulators.md) — MySQL, LDAP, Kafka, Redis,
+  MongoDB, gRPC and bare TLS endpoints.
 - [Declared HTTPS egress](https-egress.md)
 - [Snapshots and restore](snapshots-and-restore.md)
 - [Evidence and storage](evidence-and-storage.md)
@@ -55,6 +60,8 @@ Reference and operational guides:
 | EvidenceBundle | Post-run authoritative attempt, event, snapshot, and artifact index. |
 | Campaign association | Session/campaign access, worker/revision audit attribution, permanent admission closure and a recorded target-stop choice. |
 | Loopback | A network address available only on the local machine or inside the container, rather than on the wider network. |
+| Encryption level | A named, explicit choice of TLS versions, key exchanges, cipher suites and certificate algorithm that a simulated service or application listener may use. |
+| Handshake record | The evidence of one connection attempt: the level in effect, what was offered, and what was negotiated or why the attempt ended. |
 
 Reference pages retain exact field names and implementation terms because users
 need them when configuring or diagnosing the sandbox. Each guide introduces

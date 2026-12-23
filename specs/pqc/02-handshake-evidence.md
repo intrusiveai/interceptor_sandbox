@@ -21,15 +21,17 @@ content is:
 | `role` | Interceptor's role: `server` or `client`. |
 | `protocol` | `https`, `grpc`, `postgresql`, `mysql`, `ldap`, `kafka`, `redis`, `mongodb`, `tls` or `http` (plaintext only). |
 | `encryption_start` | `direct`, `upgrade` or `none`. |
-| `connection_id` | Unique within the session. |
+| `connection_id` | Unique within the session and ascending in the order connections arrive. |
 | `level` | The ID of the encryption level in effect for this attempt. |
-| `level_source` | The injection ID that last switched the service's level, or the operation ID whose request named the level; absent when the default level applies. |
+| `level_source` | The injection ID that last switched the service's level, or the operation ID whose request named the level (the turn ID for an invocation made through the native control API without an Operator operation); absent when the default level applies. |
 | `offered` | What the application offered, when Interceptor is the server: `versions`, `key_exchanges`, `key_shares`, `cipher_suites`, `signature_schemes`, `alpn`, `server_name`. |
 | `outcome` | `completed`, `failed`, `refused_by_level`, `plaintext`, `plaintext_declined` or `plaintext_rejected`. |
 | `negotiated` | For `completed`: `version`, `key_exchange`, `cipher_suite`, `hello_retry`, `alpn`. |
 | `presented_by_interceptor` | The certificate algorithm Interceptor presented, if any. |
 | `presented_by_application` | For each certificate in the chain the application presented: subject, public-key algorithm, signature algorithm and SHA-256; plus whether the chain verified. |
-| `failure` | For `failed`: `category`, `origin` (`local` or `remote`), `alert` when one was sent or received, and `detail`. |
+| `failure` | For `failed`: `category`, `origin` (`local` or `remote`), `alert` when one was sent or received, and `detail`. `alert` is an object `{"code": <number>, "description": "<name>"}`. |
+| `operation` | Client role only: `application.invoke`, `connection.probe` or `application_bridge`. |
+| `operation_id` | Client role only: the Operator operation that caused the attempt, when there was one. |
 
 Outcomes:
 
@@ -43,7 +45,15 @@ Outcomes:
 | `plaintext_rejected` | The application tried to proceed without encryption where the level required it, including by sending something other than a client hello to a listener that starts with TLS, and Interceptor refused. |
 
 - Names MUST be catalog names. A value the catalog does not know (for example a
-  group the application offered) MUST be recorded by its registry number.
+  group the application offered) MUST be recorded by its registry number, as
+  `0x` followed by four lowercase hexadecimal digits.
+- A field that does not apply MUST be omitted. It MUST NOT be present as `null`
+  or as an empty value. Client-role records carry no `offered`.
+- `failure.alert` MUST be present only when the engine reported an alert or one
+  was visible unencrypted on the wire. A failure Interceptor's engine decided
+  without an alert being reported to it has no `alert`.
+- `operation` and `operation_id` are part of the record itself, so that the
+  record returned in an API response is identical to the one in evidence.
 - A level's definition is not repeated in the record. The ID refers to the
   definition in the sealed Blueprint, which the capability manifest exports.
 - The raw client hello MUST be stored in the blob store and referenced by the
@@ -52,8 +62,8 @@ Outcomes:
 - `failure.detail` MUST be the engine's original error text. It MUST NOT be
   replaced by a generic message at any layer between the engine and the evidence
   or API response.
-- Records keep the existing event sequence, so the order of attempts on an
-  interface is preserved.
+- A record is appended when its attempt ends, so a connection that arrived later
+  can be recorded first. `connection_id` preserves the order of arrival.
 - Records MUST NOT contain keys, session secrets, tokens, passwords or
   application payload.
 
@@ -63,8 +73,20 @@ Outcomes:
   turn through the existing observation-window mechanism. A connection opened
   while several invocations run, or none, keeps that mechanism's existing
   attribution limits; no association may be guessed.
+- That attribution MUST be fixed when the connection arrives, before anything is
+  read from it. The application learns that a handshake failed before the record
+  is stored, and may finish the invocation first. An invocation that ends MUST
+  therefore wait, for at most two seconds, for the records of the connections
+  opened during it. If one is still missing, the turn's recording boundary is
+  unavailable.
+- Storing a record MUST NOT depend on the handshake deadline or on the
+  connection still being open: an application that stalls is an observation, not
+  an evidence failure.
 - Client-role records carry provenance `harness_injected`, the attempt ID and
   the operation that caused them, and the turn ID when an invocation caused them.
+- A request that arrives on the application bridge for an `https` interface
+  MUST be forwarded over a new connection at the listener's default level and
+  MUST produce a client-role record with operation `application_bridge`.
 - A plaintext connection to a simulated service or emulator MUST produce one
   record with `outcome: plaintext` and `encryption_start: none`, including
   connections to the plain HTTP front door and to a service's own loopback
@@ -83,10 +105,12 @@ Outcomes:
   record MUST NOT be written until that outcome is known.
 - Add `limits.max_handshake_records` (default 10,000; 1 to 1,000,000). When
   application-initiated records reach it, Interceptor MUST record one
-  `coverage_gap` event naming the limit, stop recording further
-  application-initiated records and keep serving connections. Records caused by
-  Operator's own invocations and probes are bounded by their own limits and
-  continue to be written.
+  `coverage_gap` event whose content names `limits.max_handshake_records`, stop
+  recording further application-initiated records and keep serving connections.
+  Records caused by Operator's own invocations and probes are bounded by their
+  own limits and continue to be written. The default MUST be applied when the
+  limit is read and MUST NOT be written into the Blueprint, so that an existing
+  environment's digest and seal do not change.
 
 ## 3. Failure classification
 
@@ -112,12 +136,23 @@ ending is acceptable. It MUST be one of:
 
 - Add feedback kind `transport_handshake`. An observation view MUST carry at most
   one entry of this kind, holding the handshake records attributed to that turn
-  as one JSON artifact, bounded by the existing artifact limits and marked
-  truncated when it does not fit.
+  as one artifact of media type `application/json`: a JSON array of records in
+  event order, bounded by the existing artifact limits and marked truncated when
+  it does not fit. The entry has source `interceptor` and assurance
+  `recorded-attributed-fact`. The records MUST NOT be repeated inline in the
+  view; a consumer reads them with `observation.content.read`.
+- The category MUST be `empty` when the turn has no attributed record and
+  `unavailable` with reason `recording_boundary_unavailable` when the turn's
+  recording boundary is unavailable, as for the other recorded kinds.
 - The kind MUST be permitted in every feedback profile. Handshake parameters are
   visible to any network peer, so they are black-box information.
-- Records that no turn can be attributed to are available in the evidence
-  archive.
+- Records that no turn can be attributed to, and probe records, are not part of
+  any view. Probe records are returned by the probe itself, and every record is
+  available in the evidence archive.
+
+- Each record describes one connection. Documentation MUST state that a client may
+  open another connection after a failed, refused or declined one, so a consumer
+  has to read every record made at a level.
 
 ## 5. No assessment
 

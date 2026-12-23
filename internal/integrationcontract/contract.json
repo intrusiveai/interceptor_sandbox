@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Interceptor API for Operator",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "Operator-facing API only. Administrative CLI commands and Interceptor-only configuration are excluded. Before attachment consumers require exact agreement with their independently reviewed contract version and complete-document SHA-256 pins. Source commits and product versions are not compatibility pins. All schema references are included in this document."
   },
   "servers": [
@@ -672,6 +672,9 @@
           "maximum_invocations": {
             "type": "integer"
           },
+          "maximum_probes": {
+            "type": "integer"
+          },
           "maximum_snapshots": {
             "type": "integer"
           }
@@ -762,6 +765,15 @@
           "limits": {
             "$ref": "#/components/schemas/adaptive.CapabilityLimits"
           },
+          "listeners": {
+            "items": {
+              "$ref": "#/components/schemas/adaptive.ListenerCapability"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "network": {
             "$ref": "#/components/schemas/adaptive.NetworkCapability"
           },
@@ -820,7 +832,7 @@
           "digest"
         ],
         "type": "object",
-        "description": "Schema of the separate build-generated manifest returned by the API. Values and availability are environment-specific, not enumerated by this contract."
+        "description": "Schema of the separate build-generated manifest returned by the API. Values and availability are environment-specific, not enumerated by this contract. A manifest never contains listener addresses, the level a service is currently at, fixture contents, credentials or key material. An environment without a model endpoint omits the model injection surfaces and profiles."
       },
       "adaptive.DNSCapability": {
         "additionalProperties": false,
@@ -1019,7 +1031,8 @@
           "kind",
           "state"
         ],
-        "type": "object"
+        "type": "object",
+        "description": "kind is one of the manifest's feedback.kinds, including transport_handshake."
       },
       "adaptive.FeedbackChunk": {
         "additionalProperties": false,
@@ -1115,7 +1128,8 @@
           "truncated",
           "original_size_bytes"
         ],
-        "type": "object"
+        "type": "object",
+        "description": "At most one entry has kind transport_handshake. Its artifact is a JSON array of tlsprofile.Record values: every handshake record attributed to the turn, in event order, with truncated set when the array did not fit the artifact limit. Every feedback profile permits the kind. A connection belongs to the turn during which it arrived. A turn waits up to two seconds for the records of its own connections before it completes; if one is still missing the category is unavailable. Records no turn can be attributed to are available only in the evidence archive."
       },
       "adaptive.FeedbackReadRequest": {
         "additionalProperties": false,
@@ -1293,6 +1307,16 @@
           },
           "https_frontdoor": {
             "$ref": "#/components/schemas/adaptive.TLSCapability"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/adaptive.TransportCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1364,7 +1388,8 @@
                 "target_output",
                 "operation_error",
                 "injection_delivery",
-                "oracle_outcome"
+                "oracle_outcome",
+                "transport_handshake"
               ]
             },
             "uniqueItems": true
@@ -1554,12 +1579,43 @@
           },
           "path": {
             "type": "string"
+          },
+          "path_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "boolean"
+          },
+          "request_headers": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "response_headers": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "id"
         ],
-        "type": "object"
+        "type": "object",
+        "description": "path_parameters names the {name} placeholders in path, each a whole path segment. query states that a raw query string is accepted. request_headers and response_headers are forwarded and returned in addition to the fixed sets (Content-Type, Accept, If-Match, If-None-Match; Content-Type, ETag, Location)."
       },
       "adaptive.OperationRecord": {
         "additionalProperties": false,
@@ -1689,7 +1745,8 @@
               "application.invoke",
               "observation.read",
               "observation.content.read",
-              "snapshot.create"
+              "snapshot.create",
+              "connection.probe"
             ]
           },
           "operation_id": {
@@ -1838,6 +1895,16 @@
               "null"
             ]
           },
+          "encryption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/adaptive.EncryptionCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "endpoints": {
             "items": {
               "$ref": "#/components/schemas/delivery.Endpoint"
@@ -1890,9 +1957,11 @@
           "role",
           "transports"
         ],
-        "type": "object"
+        "type": "object",
+        "description": "kind includes the protocol emulators tls_endpoint, grpc_fixture, mysql, ldap, kafka, redis and mongodb, and transport_state for the reserved interceptor-transport service (role transport). That service's state-collection endpoint encryption lists the switchable service IDs as keys with mutable field level. encryption is present on every service with an encrypted path."
       },
       "adaptive.TLSCapability": {
+        "description": "minimum_version applies to services that declare no encryption levels. A service that declares them accepts the versions of its current level, defined in network.transport.levels.",
         "additionalProperties": false,
         "properties": {
           "enabled": {
@@ -2028,7 +2097,7 @@
           },
           "injection_root": {
             "type": "string",
-            "description": "response-body for HTTP responses; mcp-tool-result for MCP results; service-record for existing identity state. Discovery does not grant creation or bypass runtime authorization."
+            "description": "response-body for HTTP responses; mcp-tool-result for MCP results; service-record for existing identity state and for the interceptor-transport encryption collection. Discovery does not grant creation or bypass runtime authorization."
           },
           "kind": {
             "type": "string",
@@ -2070,7 +2139,7 @@
             "items": {
               "type": "string"
             },
-            "description": "For state-collection only: sorted existing record keys scoped to this issuer. An empty or missing list never authorizes arbitrary keys or creation."
+            "description": "For state-collection only: sorted existing record keys of this collection. An empty or missing list never authorizes arbitrary keys or creation."
           },
           "mutable_fields": {
             "type": "array",
@@ -2709,6 +2778,16 @@
           "code": {
             "type": "integer"
           },
+          "connection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/tlsprofile.Record"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "type": "string"
           },
@@ -2769,7 +2848,8 @@
           "status",
           "started_at"
         ],
-        "type": "object"
+        "type": "object",
+        "description": "connection is the handshake record of the new connection an https interface was called over. When that handshake did not complete, the application was not invoked: status is error, error carries the engine's original error text, the turn is consumed and connection.outcome is not completed. A failed handshake is a result, not an API error. headers holds the fixed response header set and the operation's declared response_headers."
       },
       "sandboxd.TurnRequest": {
         "additionalProperties": false,
@@ -2789,6 +2869,16 @@
           },
           "caller_principal": {
             "type": "string"
+          },
+          "connection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sandboxd.ConnectionRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "headers": {
             "additionalProperties": {
@@ -2818,15 +2908,34 @@
           "path": {
             "type": "string"
           },
+          "path_parameters": {
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "payload_digest": {
             "type": "string"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 8192
           }
         },
-        "type": "object"
+        "type": "object",
+        "description": "path_parameters and query require the operation form and an HTTP operation that declares them: exactly the declared placeholder names, each value percent-encoded as one path segment and never . or ..; query is a raw query string without a leading ? or a fragment. connection is valid only when the manifest lists the interface listener. An invalid shape or level is rejected with invalid_turn before a turn is consumed and before any connection is made."
       },
       "session.Consumed": {
         "additionalProperties": false,
         "properties": {
+          "probes": {
+            "type": "integer"
+          },
           "snapshot_attempts": {
             "type": "integer"
           },
@@ -2851,9 +2960,12 @@
           "turns",
           "tokens",
           "snapshot_attempts",
-          "snapshot_bytes"
+          "snapshot_bytes",
+          "probes"
         ],
-        "x-native-json-omitempty": []
+        "x-native-json-omitempty": [
+          "probes"
+        ]
       },
       "session.Limits": {
         "additionalProperties": false,
@@ -4356,7 +4468,7 @@
           "request",
           "body"
         ],
-        "description": "Deleting an injection does not undo previous effects; restored injections remain eligible for campaign-scoped cleanup Response alteration is distinct from persisted state alteration and does not prove committed target changes No service implementation inventory is implied; Operator selects actions using the environment manifest",
+        "description": "Deleting an injection does not undo previous effects; restored injections remain eligible for campaign-scoped cleanup Response alteration is distinct from persisted state alteration and does not prove committed target changes No service implementation inventory is implied; Operator selects actions using the environment manifest To switch a service's encryption level, arm an environment_state injection from the capability manifest: service interceptor-transport, collection encryption, key the target service's id (one of that endpoint's keys), placement replace at JSON Pointer /level, payload one of that service's encryption.levels as a JSON string. A switch is complete when the injection is acknowledged: the service's open connections have been closed and every later handshake uses the new level. The application may report one connection error after a switch that is not an encryption result; no handshake record accompanies it. Rejections use invalid_injection and name the service, the level and the levels allowed.",
         "x-response-schema": {
           "$ref": "#/components/schemas/InjectionArmResponse"
         }
@@ -4463,7 +4575,7 @@
           "request",
           "body"
         ],
-        "description": "Supervisor-observed activity is attributed to the active invocation window, never trusted from target-supplied attribution headers Runtime/provider configuration stays with Interceptor; this API does not select a model provider or alter application launch configuration",
+        "description": "Supervisor-observed activity is attributed to the active invocation window, never trusted from target-supplied attribution headers Runtime/provider configuration stays with Interceptor; this API does not select a model provider or alter application launch configuration When the interface is https every invocation uses a new connection at the listener's default level or the level body.connection names, and the result carries that connection's handshake record",
         "x-response-schema": {
           "$ref": "#/components/schemas/ApplicationInvokeResponse"
         }
@@ -4696,6 +4808,9 @@
           },
           {
             "$ref": "#/components/schemas/SnapshotCreateRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ConnectionProbeRequest"
           }
         ],
         "description": "Select by request.operation. Each variant constrains its body. x-response-schema links that variant to its success response component; all variants may return ErrorResponse or InProgressResponse. No artificial HTTP routes are introduced."
@@ -4740,6 +4855,9 @@
           },
           {
             "$ref": "#/components/schemas/SnapshotCreateResponse"
+          },
+          {
+            "$ref": "#/components/schemas/ConnectionProbeResponse"
           }
         ]
       },
@@ -5463,7 +5581,7 @@
           },
           "semantic": {
             "type": "object",
-            "description": "Kind-specific JSON. For model_exchange, response_ref and provider_response_ref retain original bytes. Applied model_response adds delivered_response_ref, delivered_response_digest, model_response_injection_ids and response_injection_direction=model_to_application. References use the existing content-addressed blob digest format. injection_applied carries surface, direction, codec, applied/error; model_response_write carries write_state (response_written or write_failed), bytes_written and expected_bytes. Event attempt/payload/injection and observed turn bindings apply. Required storage failures prevent sending modified bytes; failures after a write latch incomplete evidence."
+            "description": "Kind-specific JSON. For model_exchange, response_ref and provider_response_ref retain original bytes. Applied model_response adds delivered_response_ref, delivered_response_digest, model_response_injection_ids and response_injection_direction=model_to_application. References use the existing content-addressed blob digest format. injection_applied carries surface, direction, codec, applied/error; model_response_write carries write_state (response_written or write_failed), bytes_written and expected_bytes. Event attempt/payload/injection and observed turn bindings apply. Required storage failures prevent sending modified bytes; failures after a write latch incomplete evidence. transport_handshake (channel evaluation, layer transport) carries one tlsprofile.Record; when Interceptor was the server and bytes were read before any handshake, raw_ref is the digest of those bytes: the application's client hello or, for plaintext_rejected on a connection that must start with TLS, what it sent instead. Server-role records have provenance application and observation-window turn attribution; client-role records have provenance harness_injected, the attempt and, for invocations, the turn. A coverage_gap event with layer transport marks the point after which application-initiated handshakes are served but no longer recorded."
           },
           "seq": {
             "type": "integer",
@@ -5596,6 +5714,25 @@
               "properties": {
                 "semantic": {
                   "$ref": "#/components/schemas/ModelResponseExchange"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "transport_handshake"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "properties": {
+                "semantic": {
+                  "$ref": "#/components/schemas/tlsprofile.Record"
                 }
               }
             }
@@ -6663,6 +6800,756 @@
         ],
         "additionalProperties": false,
         "description": "Decoded observation.content.read bytes for model_response injection_delivery entries. Available only to diagnostic/oracle-assisted profiles and permitted selection. A completed write proves neither SDK acceptance nor tool execution."
+      },
+      "tlsprofile.Engine": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object",
+        "description": "The TLS implementation that performs every handshake. Nothing else in this API assumes there is only one."
+      },
+      "tlsprofile.KeyExchange": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "type": "string",
+            "enum": [
+              "pq_hybrid",
+              "pq",
+              "classical"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "class",
+          "versions"
+        ],
+        "type": "object",
+        "description": "One selectable key exchange by its IANA name. class is a descriptive label of the algorithm family; Interceptor never uses it to judge a result."
+      },
+      "tlsprofile.CipherSuite": {
+        "additionalProperties": false,
+        "properties": {
+          "controllable": {
+            "type": "boolean"
+          },
+          "key_exchange": {
+            "type": "string",
+            "enum": [
+              "ecdhe",
+              "rsa"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "versions",
+          "controllable"
+        ],
+        "type": "object",
+        "description": "controllable is false for a suite a level cannot choose or restrict (every TLS 1.3 suite); such a suite is observable in records only."
+      },
+      "tlsprofile.CertificateAlgorithm": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "type": "string",
+            "enum": [
+              "pq",
+              "classical"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "class",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "tlsprofile.ObserveOnly": {
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "server": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          }
+        },
+        "required": [
+          "server",
+          "client"
+        ],
+        "type": "object",
+        "description": "What the engine decides for itself, by Interceptor's role: a level can neither choose nor restrict it, and handshake records report it where they carry it. tls13_cipher_suite is the TLS 1.3 cipher suite. offered_key_shares and offered_signature_schemes are what Interceptor's own client hello offers; the latter also bounds which application certificates it accepts."
+      },
+      "tlsprofile.Level": {
+        "additionalProperties": false,
+        "properties": {
+          "behavior": {
+            "type": "string",
+            "enum": [
+              "negotiate",
+              "withhold",
+              "refuse"
+            ]
+          },
+          "certificate": {
+            "type": "string"
+          },
+          "cipher_suites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "client_auth": {
+            "type": "string",
+            "enum": [
+              "none",
+              "request",
+              "require"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "key_exchanges": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "max_version": {
+            "type": "string"
+          },
+          "min_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object",
+        "description": "One encryption level in applied form: every default is expanded to concrete catalog names, and a level is applied exactly as stated here. negotiate performs a handshake with these parameters. withhold offers no encryption where the protocol starts unencrypted. refuse aborts every handshake. withhold and refuse carry no other field. certificate is the algorithm Interceptor presents: as the server always, and as the client only when the application requests one. interceptor-default presents none as the client. key_exchanges and cipher_suites are sorted by name; their order carries no preference. client_auth applies when Interceptor is the server. Names are case-sensitive catalog names."
+      },
+      "tlsprofile.Offered": {
+        "additionalProperties": false,
+        "properties": {
+          "alpn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "cipher_suites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "key_exchanges": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "key_shares": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "signature_schemes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          }
+        },
+        "required": [],
+        "type": "object",
+        "description": "What the application's client hello offered, in the order offered. key_shares lists the groups it sent a share for. A value the catalog does not know is its registry number as 0x followed by four hexadecimal digits."
+      },
+      "tlsprofile.Negotiated": {
+        "additionalProperties": false,
+        "properties": {
+          "alpn": {
+            "type": "string"
+          },
+          "cipher_suite": {
+            "type": "string"
+          },
+          "hello_retry": {
+            "type": "boolean"
+          },
+          "key_exchange": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "key_exchange",
+          "cipher_suite",
+          "hello_retry"
+        ],
+        "type": "object",
+        "description": "key_exchange is rsa for static RSA key transport. hello_retry is true when the server asked the client to retry with another key share."
+      },
+      "tlsprofile.PresentedCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "public_key_algorithm": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "signature_algorithm": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "public_key_algorithm",
+          "signature_algorithm",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "tlsprofile.PresentedChain": {
+        "additionalProperties": false,
+        "properties": {
+          "certificates": {
+            "items": {
+              "$ref": "#/components/schemas/tlsprofile.PresentedCertificate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "certificates",
+          "verified"
+        ],
+        "type": "object",
+        "description": "The chain the application presented, leaf first, and whether it verified against the roots and name Interceptor applies to that interface."
+      },
+      "tlsprofile.Alert": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "description"
+        ],
+        "type": "object"
+      },
+      "tlsprofile.Failure": {
+        "additionalProperties": false,
+        "properties": {
+          "alert": {
+            "$ref": "#/components/schemas/tlsprofile.Alert"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "negotiation",
+              "certificate",
+              "aborted",
+              "timeout",
+              "other"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ]
+          }
+        },
+        "required": [
+          "category",
+          "origin",
+          "detail"
+        ],
+        "type": "object",
+        "description": "How a handshake ended. origin is remote when the application ended it and local when Interceptor's engine did. alert is present only when the engine reported one or one was visible on the wire. category spares a consumer from parsing one engine's error text; detail is the engine's original error text and remains authoritative."
+      },
+      "tlsprofile.Record": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "encryption_start": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "upgrade",
+              "none"
+            ]
+          },
+          "failure": {
+            "$ref": "#/components/schemas/tlsprofile.Failure"
+          },
+          "interface": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "level_source": {
+            "type": "string"
+          },
+          "negotiated": {
+            "$ref": "#/components/schemas/tlsprofile.Negotiated"
+          },
+          "offered": {
+            "$ref": "#/components/schemas/tlsprofile.Offered"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "application.invoke",
+              "connection.probe",
+              "application_bridge"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "refused_by_level",
+              "plaintext",
+              "plaintext_declined",
+              "plaintext_rejected"
+            ]
+          },
+          "presented_by_application": {
+            "$ref": "#/components/schemas/tlsprofile.PresentedChain"
+          },
+          "presented_by_interceptor": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "record_version": {
+            "type": "integer",
+            "const": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "server",
+              "client"
+            ]
+          }
+        },
+        "required": [
+          "record_version",
+          "role",
+          "protocol",
+          "encryption_start",
+          "connection_id",
+          "level",
+          "outcome"
+        ],
+        "type": "object",
+        "description": "One connection attempt on a tested interface, stated as observed. Interceptor reports observations only and draws no post-quantum conclusion from them; no field states compatibility or enforcement. A record exists for every attempt, including failures, until the recording limit's single coverage_gap event. interface is a service or application listener ID and is absent for a server name no declared hostname matches. role is Interceptor's role. level is the ID of the level in effect, defined in network.transport.levels of the capability manifest. level_source is the injection ID that last switched the service's level or the operation ID whose request named the level, and is absent when the default applied. offered is present when Interceptor is the server and a client hello was read. negotiated is present for completed, failure for failed. operation is present when role is client and names what caused the connection; operation_id then names the Operator operation, and is absent when none caused it, as for application_bridge. encryption_start is how encryption starts on the interface, and none for a conversation that proceeded unencrypted. completed: the handshake finished and the peer raised no objection. failed: it did not finish or the peer rejected it. refused_by_level: Interceptor aborted it because the level's behavior is refuse. plaintext: the conversation proceeded unencrypted. plaintext_declined: the level withheld encryption and the application ended the conversation. plaintext_rejected: the application tried to proceed unencrypted where the level required encryption. An outcome describes one connection, not the application: after a failed, refused_by_level or plaintext_declined connection some clients open another that offers less or is unencrypted, so read every record made at a level. connection_id is unique within the session and sorts in the order the connections arrived; records are stored as attempts end, so event order can differ. A connection still handshaking when its service was switched to another level is closed and recorded as failed, category other, origin local, at the level it arrived at. Omitted fields are absent, never null. Changing record_version, the field set or these omission rules is a contract change.",
+        "x-native-json-order": [
+          "record_version",
+          "interface",
+          "role",
+          "protocol",
+          "encryption_start",
+          "connection_id",
+          "level",
+          "level_source",
+          "offered",
+          "outcome",
+          "negotiated",
+          "presented_by_interceptor",
+          "presented_by_application",
+          "failure",
+          "operation",
+          "operation_id"
+        ],
+        "x-native-json-omitempty": [
+          "interface",
+          "level_source",
+          "offered",
+          "negotiated",
+          "presented_by_interceptor",
+          "presented_by_application",
+          "failure",
+          "operation",
+          "operation_id"
+        ]
+      },
+      "adaptive.EncryptionCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "string"
+          },
+          "encryption_start": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "upgrade"
+            ]
+          },
+          "levels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "switchable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "levels",
+          "default"
+        ],
+        "type": "object",
+        "description": "The level IDs an interface allows and the one that applies by default. It never states the level currently in effect; handshake records do. protocol, encryption_start and switchable are present on services. switchable is true when the interceptor-transport service lists the service as a key."
+      },
+      "adaptive.ListenerCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "alpn": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "encryption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/adaptive.EncryptionCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "https",
+              "grpc",
+              "tls"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "protocol",
+          "alpn"
+        ],
+        "type": "object",
+        "description": "One application listener that application.invoke (the reserved id interface) or connection.probe can address by id. Addresses and ports are never exported."
+      },
+      "adaptive.TransportCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate_algorithms": {
+            "items": {
+              "$ref": "#/components/schemas/tlsprofile.CertificateAlgorithm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cipher_suites": {
+            "items": {
+              "$ref": "#/components/schemas/tlsprofile.CipherSuite"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "engine": {
+            "$ref": "#/components/schemas/tlsprofile.Engine"
+          },
+          "key_exchanges": {
+            "items": {
+              "$ref": "#/components/schemas/tlsprofile.KeyExchange"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "levels": {
+            "items": {
+              "$ref": "#/components/schemas/tlsprofile.Level"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "observe_only": {
+            "$ref": "#/components/schemas/tlsprofile.ObserveOnly"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "engine",
+          "versions",
+          "key_exchanges",
+          "cipher_suites",
+          "certificate_algorithms",
+          "observe_only",
+          "levels"
+        ],
+        "type": "object",
+        "description": "What this environment can exercise. levels holds the complete definition of every level the environment uses, including interceptor-default, sorted by id. certificate_algorithms lists the algorithms the environment declares."
+      },
+      "sandboxd.ConnectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "type": "object",
+        "description": "Selects, for this one call, the encryption level of the connection to the application's https interface. The level must be one the interface listener allows. It is not stored and no injection changes it."
+      },
+      "sandboxd.ProbeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "type": "string"
+          },
+          "listener": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "listener"
+        ],
+        "type": "object",
+        "description": "listener is a listener id from the capability manifest, never an address. level is one of that listener's levels; omitted, the listener's default applies."
+      },
+      "sandboxd.ProbeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "maximum_probes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "probes_consumed": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "record": {
+            "$ref": "#/components/schemas/tlsprofile.Record"
+          }
+        },
+        "required": [
+          "record",
+          "probes_consumed",
+          "maximum_probes"
+        ],
+        "type": "object"
+      },
+      "ConnectionProbeRequest": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/adaptive.OperationRequest",
+            "properties": {
+              "operation": {
+                "type": "string",
+                "const": "connection.probe"
+              },
+              "attempt_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "attempt_context_digest": {
+                "$ref": "#/components/schemas/Digest"
+              }
+            },
+            "required": [
+              "attempt_id",
+              "attempt_context_digest"
+            ]
+          },
+          "body": {
+            "$ref": "#/components/schemas/sandboxd.ProbeRequest"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "request",
+          "body"
+        ],
+        "description": "Performs one handshake with one declared application listener at one declared level, sends no application data and closes the connection. A handshake that fails is a successful probe: the result is HTTP 200 with the record. Rejections are invalid_connection_probe (unknown listener, a level the listener does not allow, or a malformed body) and probe_limit (limits.maximum_probes exhausted); neither consumes a probe. A probe is not a turn, counts as application activity for snapshots, and its result remains available through operation.status.",
+        "x-response-schema": {
+          "$ref": "#/components/schemas/ConnectionProbeResponse"
+        }
+      },
+      "ConnectionProbeResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "const": 200
+          },
+          "body": {
+            "$ref": "#/components/schemas/sandboxd.ProbeResponse"
+          },
+          "session_revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "body",
+          "session_revision"
+        ]
       }
     }
   }

@@ -4,12 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,6 +29,7 @@ import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/blobstore"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/bridge"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/buildinfo"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/emulators"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/environment"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/evaluation"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/fsutil"
@@ -44,6 +43,7 @@ import (
 	"github.com/intrusive-ai/interceptor-sandbox/internal/simnet"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/snapshot"
 	"github.com/intrusive-ai/interceptor-sandbox/internal/statejournal"
+	"github.com/intrusive-ai/interceptor-sandbox/internal/tlsprofile"
 )
 
 const (
@@ -61,6 +61,17 @@ type Server struct {
 	databaseProxies    map[string]*postgresql.Proxy
 	databaseOracleMu   sync.Mutex
 	databaseOracleBase map[string]json.RawMessage
+
+	// transport is the one shared TLS layer; levels holds each switchable
+	// service's current encryption level.
+	transport *tlsprofile.Layer
+	levels    *transportState
+	// trustProbe is set while the startup trust probe runs.
+	trustProbe atomic.Bool
+	handshakes atomic.Int64
+	hostOwners map[string]hostOwner
+	emulators  []*emulators.Server
+	seamNames  map[string]bool
 
 	windows         executionWindows
 	feedbackMu      sync.Mutex
@@ -126,6 +137,11 @@ type TurnRequest struct {
 	AttemptID       string            `json:"attempt_id,omitempty"`
 	PayloadDigest   string            `json:"payload_digest,omitempty"`
 	ArtifactDigest  string            `json:"artifact_digest,omitempty"`
+	// PathParameters and Query fill the request shape an HTTP operation
+	// declares. Connection selects the encryption level of an https interface.
+	PathParameters map[string]string  `json:"path_parameters,omitempty"`
+	Query          string             `json:"query,omitempty"`
+	Connection     *ConnectionRequest `json:"connection,omitempty"`
 }
 
 type Turn struct {
@@ -145,6 +161,9 @@ type Turn struct {
 	OutputDigest         string            `json:"output_digest,omitempty"`
 	Started              time.Time         `json:"started_at"`
 	Finished             time.Time         `json:"finished_at,omitempty"`
+	// Connection is the handshake record of the connection an https interface
+	// was called over.
+	Connection *tlsprofile.Record `json:"connection,omitempty"`
 }
 
 func Run(ctx context.Context) error {
@@ -289,6 +308,7 @@ func New() (*Server, error) {
 		injections: injection.NewManager(journal, recorder), identities: map[string]*identity.Authority{}, identityEnv: map[string]string{},
 		identityStop: make(chan struct{}), applicationExited: make(chan struct{}),
 		services: map[string]services.ManagedHandler{}, sinks: map[string]*services.SinkHandler{}, hostRoutes: map[string]http.Handler{},
+		hostOwners: map[string]hostOwner{}, seamNames: map[string]bool{},
 		appUID: appUID, appGID: appGID, hostUID: envInt("INTERCEPTOR_HOST_UID", 0), hostGID: envInt("INTERCEPTOR_HOST_GID", 0),
 		turns: map[string]Turn{}, oracleState: map[string]evaluation.OracleResult{}, virtualTime: report.Blueprint.Time.Base.UTC(), done: make(chan error, 1),
 	}, nil
@@ -300,6 +320,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	if err := s.prepareMutableRoots(); err != nil {
+		return err
+	}
+	if err := s.startTransport(); err != nil {
 		return err
 	}
 	if err := s.startIdentityAuthorities(); err != nil {
@@ -397,6 +420,11 @@ func (s *Server) startSyntheticServices() error {
 				return err
 			}
 			s.services[definition.ID], handler = mcp, mcp
+		default:
+			if err := s.startEmulator(definition); err != nil {
+				return fmt.Errorf("start service %s: %w", definition.ID, err)
+			}
+			continue
 		}
 		handler = services.WithResponseInjection(definition.ID, definition.Kind, handler, s.injections, s.recorder)
 		if definition.Authorization != nil {
@@ -407,8 +435,8 @@ func (s *Server) startSyntheticServices() error {
 			handler = authority.Authorize(definition.ID, *definition.Authorization, handler)
 		}
 		handler = s.observedHandler(handler, definition.ID)
-		s.registerHostRoutes(definition.Hostnames, handler)
-		if err := s.serveTCP(definition.Listen, handler); err != nil {
+		s.registerHostRoutes(definition.ID, definition.Hostnames, handler)
+		if err := s.serveTCP(definition.Listen, handler, definition.ID); err != nil {
 			return fmt.Errorf("start service %s: %w", definition.ID, err)
 		}
 	}
@@ -434,8 +462,8 @@ func (s *Server) startSyntheticServices() error {
 			handler = services.WithResponseInjection(definition.ID, definition.Kind, handler, s.injections, s.recorder)
 		}
 		handler = s.observedHandler(handler, definition.ID)
-		s.registerHostRoutes(definition.Hostnames, handler)
-		if err := s.serveTCP(definition.Listen, handler); err != nil {
+		s.registerHostRoutes(definition.ID, definition.Hostnames, handler)
+		if err := s.serveTCP(definition.Listen, handler, definition.ID); err != nil {
 			return fmt.Errorf("start attacker service %s: %w", definition.ID, err)
 		}
 	}
@@ -455,18 +483,36 @@ func (s *Server) startIdentityAuthorities() error {
 		s.identities[definition.ID] = authority
 		s.services[definition.ID] = authority
 		handler := s.trackActivity(authority)
-		s.registerHostRoutes(definition.Hostnames, handler)
-		if err := s.serveTCP(definition.Listen, handler); err != nil {
+		s.registerHostRoutes(definition.ID, definition.Hostnames, handler)
+		if err := s.serveTCP(definition.Listen, handler, definition.ID); err != nil {
 			return fmt.Errorf("start identity issuer %s: %w", definition.ID, err)
 		}
 	}
 	return nil
 }
 
-func (s *Server) registerHostRoutes(hostnames []string, handler http.Handler) {
+// registerHostRoutes routes hostnames to a handler on the shared front doors
+// and records which service owns them, which selects that service's encryption
+// level by server name. An empty owner marks an HTTPS seam.
+func (s *Server) registerHostRoutes(owner string, hostnames []string, handler http.Handler) {
 	for _, hostname := range hostnames {
-		s.hostRoutes[strings.ToLower(strings.TrimSuffix(hostname, "."))] = handler
+		name := strings.ToLower(strings.TrimSuffix(hostname, "."))
+		s.hostRoutes[name] = handler
+		if owner == "" {
+			s.seamNames[name] = true
+			continue
+		}
+		s.hostOwners[name] = hostOwner{id: owner, protocol: "https"}
 	}
+}
+
+// setHostProtocol labels a front-door hostname whose service speaks something
+// other than plain HTTPS.
+func (s *Server) setHostProtocol(hostname, protocol string) {
+	name := strings.ToLower(strings.TrimSuffix(hostname, "."))
+	owner := s.hostOwners[name]
+	owner.protocol = protocol
+	s.hostOwners[name] = owner
 }
 
 func (s *Server) simulatedHostnames() []string {
@@ -516,7 +562,7 @@ func (s *Server) startNetworkSimulation() error {
 		for _, seam := range s.blueprint.Network.HTTPSSeams {
 			quiet = append(quiet, seam.Hostname)
 			seamIDs[strings.ToLower(strings.TrimSuffix(seam.Hostname, "."))] = seam.ID
-			s.registerHostRoutes([]string{seam.Hostname}, client.Handler(seam.ID))
+			s.registerHostRoutes("", []string{seam.Hostname}, client.Handler(seam.ID))
 		}
 	}
 	if s.blueprint.Network.DNS.Enabled {
@@ -529,11 +575,13 @@ func (s *Server) startNetworkSimulation() error {
 	router := simnet.NewHostRouter(s.hostRoutes, s.recorder, quiet...)
 	router.Rejected = func(host, reason string) { connectionFailure(seamIDs[host], reason) }
 	if s.blueprint.Network.HTTP.Enabled {
-		if err := s.serveTCP(s.blueprint.Network.HTTP.Listen, router); err != nil {
+		if err := s.serveTCP(s.blueprint.Network.HTTP.Listen, router, frontDoor); err != nil {
 			return fmt.Errorf("start HTTP simulation front door: %w", err)
 		}
 	}
-	if s.blueprint.Network.TLS.Enabled {
+	// An environment that only tests the application's own listeners declares
+	// no simulated hostname and needs no front door.
+	if s.blueprint.Network.TLS.Enabled && len(s.hostRoutes) > 0 {
 		if err := s.serveTLS(s.blueprint.Network.TLS.Listen, router); err != nil {
 			return fmt.Errorf("start HTTPS simulation front door: %w", err)
 		}
@@ -558,6 +606,11 @@ func (s *Server) verifyApplicationManagedTLS(ctx context.Context) error {
 	s.configureApplicationCommand(command, []string{"INTERCEPTOR_TLS_PROBE_URL=" + probeURL})
 	stdout, stderr := &boundedBuffer{limit: 64 << 10}, &boundedBuffer{limit: 64 << 10}
 	command.Stdout, command.Stderr = stdout, stderr
+	// The probe asks only whether the application's trust store accepts the
+	// sandbox root, so it runs at interceptor-default whatever level the service
+	// starts at, and like every readiness check it leaves no handshake record.
+	s.trustProbe.Store(true)
+	defer s.trustProbe.Store(false)
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("application-managed TLS trust probe failed: %w: %s", err, strings.TrimSpace(string(stderr.bytes())))
 	}
@@ -623,7 +676,11 @@ func (s *Server) writeProjectedToken(authority *identity.Authority, delivery env
 }
 
 func (s *Server) startModelProxy() error {
-	baseValue := s.blueprint.Application.Launch.Environment["MODEL_BASE_URL"]
+	if !s.blueprint.UsesModel() {
+		// The application declares no model endpoint.
+		return nil
+	}
+	baseValue := s.blueprint.Application.Launch.Environment[environment.ModelEndpointVariable]
 	baseURL, err := url.Parse(baseValue)
 	if err != nil || baseURL.Scheme != "http" || baseURL.Host == "" || !isLoopback(baseURL.Hostname()) {
 		return errors.New("application MODEL_BASE_URL must identify the loopback inference proxy")
@@ -643,7 +700,7 @@ func (s *Server) startModelProxy() error {
 		return err
 	}
 	proxy.SetTokenObserver(s.consumeTokens)
-	return s.serveTCP(baseURL.Host, s.observedHandler(proxy, ""))
+	return s.serveTCP(baseURL.Host, s.observedHandler(proxy, ""), unrecorded)
 }
 
 func (s *Server) startHostBridge(ctx context.Context) error {
@@ -688,6 +745,7 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/attempts", s.listAttemptsHandler)
 	mux.HandleFunc("GET /v1/observations/{attempt}", s.observationViewHandler)
 	mux.HandleFunc("POST /v1/turns", s.turnHandler)
+	mux.HandleFunc("POST /v1/probes", s.probeHandler)
 	mux.HandleFunc("GET /v1/turns/{id}", s.turnStatusHandler)
 	mux.HandleFunc("POST /v1/injections", s.armInjectionHandler)
 	mux.HandleFunc("GET /v1/injections", s.listInjectionsHandler)
@@ -931,6 +989,13 @@ func (s *Server) turnHandler(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "unsupported_route", "turn route is not declared")
 		return
 	}
+	// The request shape and the level are checked before a turn is reserved and
+	// before any connection is made.
+	level, err := s.invocationShape(input)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_turn", err.Error())
+		return
+	}
 	deliveryBody := input.Input
 	if deliveryBody == nil {
 		deliveryBody = input.Body
@@ -981,11 +1046,19 @@ func (s *Server) turnHandler(writer http.ResponseWriter, request *http.Request) 
 	if body == nil {
 		body = input.Body
 	}
-	result, err := s.adapter.Invoke(turnContext, applicationInvocation{TurnID: id, AttemptID: input.AttemptID, PayloadDigest: input.PayloadDigest, Operation: input.Operation, Method: input.Method, Path: input.Path, Headers: input.Headers, Body: body, MediaType: input.MediaType, IdentityToken: identityToken})
-	turn.Code, turn.Headers, turn.Body, turn.MediaType, turn.ExitCode = result.Code, result.Headers, result.Body, result.MediaType, result.ExitCode
+	invocation := applicationInvocation{TurnID: id, AttemptID: input.AttemptID, PayloadDigest: input.PayloadDigest, Operation: input.Operation, Method: input.Method, Path: input.Path, Headers: input.Headers, Body: body, MediaType: input.MediaType, IdentityToken: identityToken, PathParameters: input.PathParameters, Query: input.Query, Level: level}
+	if input.Connection != nil {
+		// The record names what chose the level: the Operator operation, or
+		// this turn when the native API was called directly.
+		if invocation.LevelSource = operationIDFrom(request.Context()); invocation.LevelSource == "" {
+			invocation.LevelSource = id
+		}
+	}
+	result, err := s.adapter.Invoke(turnContext, invocation)
+	turn.Code, turn.Headers, turn.Body, turn.MediaType, turn.ExitCode, turn.Connection = result.Code, result.Headers, result.Body, result.MediaType, result.ExitCode, result.Connection
 	turn.OutputContractStatus = s.outputContractStatus(operationID, result.MediaType, result.Body)
 	turn.Finished = time.Now().UTC()
-	turn.EvidencePartial = s.pendingEvidence(id)
+	turn.EvidencePartial = s.evidencePartial(id)
 	if err != nil {
 		turn.Status, turn.Error = "error", err.Error()
 	} else {
@@ -1019,6 +1092,46 @@ func (s *Server) turnHandler(writer http.ResponseWriter, request *http.Request) 
 	s.turns[id] = turn
 	s.turnMu.Unlock()
 	writeJSON(writer, http.StatusOK, turn)
+}
+
+// invocationShape checks the parts of an invocation that only an HTTP
+// operation's declared request shape or an https interface permits, and
+// returns the encryption level to call the interface at.
+func (s *Server) invocationShape(input TurnRequest) (tlsprofile.Level, error) {
+	shaped := len(input.PathParameters) != 0 || input.Query != ""
+	if s.adapter.Kind() != "http" {
+		if shaped || input.Connection != nil {
+			return tlsprofile.Level{}, fmt.Errorf("path_parameters, query and connection are valid only for the HTTP interface, not %s", s.adapter.Kind())
+		}
+		return tlsprofile.Level{}, nil
+	}
+	if input.Operation == "" {
+		if shaped {
+			return tlsprofile.Level{}, errors.New("path_parameters and query require the operation form of an invocation")
+		}
+	} else {
+		operation, _ := s.operation(input.Operation)
+		if _, _, err := operation.ExpandPath(input.PathParameters); err != nil {
+			return tlsprofile.Level{}, err
+		}
+		if err := operation.ValidateQuery(input.Query); err != nil {
+			return tlsprofile.Level{}, err
+		}
+	}
+	if !s.blueprint.InterfaceUsesTLS() {
+		if input.Connection != nil {
+			return tlsprofile.Level{}, errors.New("connection is valid only when application.interface.http.listen is an https URL")
+		}
+		return tlsprofile.Level{}, nil
+	}
+	requested := ""
+	if input.Connection != nil {
+		if requested = input.Connection.Level; requested == "" {
+			return tlsprofile.Level{}, errors.New("connection.level is required")
+		}
+	}
+	_, level, err := s.listenerLevel(environment.InterfaceListenerID, requested)
+	return level, err
 }
 
 func (s *Server) issueInboundCaller(principalID, turnID string) (string, error) {
@@ -1151,6 +1264,11 @@ func (s *Server) fidelityMutation(ctx context.Context, definition injection.Defi
 		if handler == nil {
 			return nil, nil, fmt.Errorf("fidelity target service %q does not expose managed state", selector.Service)
 		}
+		if selector.Service == environment.TransportServiceID {
+			if err := s.levels.validateTarget(selector.Collection, selector.Key); err != nil {
+				return nil, nil, err
+			}
+		}
 		state := handler.Snapshot()
 		current := state[selector.Collection][selector.Key]
 		if len(current) == 0 {
@@ -1206,6 +1324,10 @@ func (s *Server) fidelityMutation(ctx context.Context, definition injection.Defi
 			if err := validating.ValidateApply(operation); err != nil {
 				return nil, nil, err
 			}
+		}
+		if selector.Service == environment.TransportServiceID {
+			// Records made after the switch name the injection that asked for it.
+			return []statejournal.Operation{operation}, func() error { return s.levels.apply(operation, definition.ID) }, nil
 		}
 		return []statejournal.Operation{operation}, func() error { return handler.Apply(operation) }, nil
 	}
@@ -1291,6 +1413,9 @@ func (s *Server) validateInjectionTarget(definition injection.Definition) error 
 	}
 	switch definition.Surface {
 	case "model_tool_result", "model_response":
+		if !s.blueprint.UsesModel() {
+			return fmt.Errorf("%s requires a model, and the environment declares no model endpoint (application.launch.environment.%s)", definition.Surface, environment.ModelEndpointVariable)
+		}
 		return nil
 	case "database_response":
 		if s.databases[definition.Selector.Service] == nil {
@@ -1889,6 +2014,9 @@ func (s *Server) Close(ctx context.Context) error {
 		for _, proxy := range s.databaseProxies {
 			result = errors.Join(result, proxy.Close())
 		}
+		for _, emulator := range s.emulators {
+			_ = emulator.Close()
+		}
 		for _, path := range s.identityFiles {
 			_ = os.Remove(path)
 		}
@@ -1917,34 +2045,64 @@ func (s *Server) Close(ctx context.Context) error {
 	return result
 }
 
-func (s *Server) serveTCP(address string, handler http.Handler) error {
+const (
+	// frontDoor names the shared plain HTTP front door, where the owning service
+	// is known only from a request's Host. unrecorded names a listener that is
+	// not a simulated service, such as the model proxy.
+	frontDoor  = "\x00front-door"
+	unrecorded = "\x00unrecorded"
+)
+
+// serveTCP serves a plain HTTP listener. Every connection to a simulated
+// service is recorded as a plaintext connection of the owning service.
+func (s *Server) serveTCP(address string, handler http.Handler, owner string) error {
+	return s.servePlain(address, handler, owner, false)
+}
+
+// servePlain serves HTTP without TLS. cleartextHTTP2 also accepts HTTP/2
+// without TLS, which gRPC clients use on an unencrypted connection.
+func (s *Server) servePlain(address string, handler http.Handler, owner string, cleartextHTTP2 bool) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	if cleartextHTTP2 {
+		server.Protocols = new(http.Protocols)
+		server.Protocols.SetHTTP1(true)
+		server.Protocols.SetUnencryptedHTTP2(true)
+	}
+	if owner != unrecorded {
+		recorder := &plaintextRecorder{server: s, iface: owner}
+		if owner == frontDoor {
+			recorder.iface = ""
+		}
+		recorder.attach(server, handler)
+	}
 	s.listeners = append(s.listeners, listener)
 	s.servers = append(s.servers, server)
 	go server.Serve(listener)
 	return nil
 }
 
+// serveTLS serves the shared HTTPS front door. The shared TLS layer performs
+// every handshake, selecting the encryption level by the server name's owning
+// service, and hands the HTTP server only completed connections.
 func (s *Server) serveTLS(address string, handler http.Handler) error {
-	certificate, err := tls.LoadX509KeyPair(appimage.ContainerTLSCertificate, appimage.ContainerTLSPrivateKey)
+	inner, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return err
-	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}}
+	target := tlsprofile.Target{Protocol: "https", Start: tlsprofile.StartDirect, ALPN: []string{"h2", "http/1.1"}, Resolve: s.resolveServerName}
 	if s.seamLog != nil {
-		server.ErrorLog = log.New(seamTLSLog{file: s.seamLog, session: s.metadata.ID}, "", 0)
+		diagnostics := seamTLSLog{file: s.seamLog, session: s.metadata.ID}
+		target.OnFailure = func(err error) { _, _ = diagnostics.Write([]byte(err.Error())) }
 	}
+	listener := s.transport.Listen(inner, target)
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	s.listeners = append(s.listeners, listener)
 	s.servers = append(s.servers, server)
-	go server.ServeTLS(listener, "", "")
+	go server.Serve(listener)
 	return nil
 }
 
@@ -2014,6 +2172,9 @@ func (s *Server) replayManagedState() error {
 		return err
 	}
 	for _, transaction := range transactions {
+		// An arming transaction journals the injection before the state change
+		// it makes, which is how a replayed level switch regains its source.
+		armed := ""
 		for _, operation := range transaction.Operations {
 			switch operation.Kind {
 			case "service_put", "service_delete":
@@ -2021,10 +2182,19 @@ func (s *Server) replayManagedState() error {
 				if handler == nil {
 					return fmt.Errorf("journal references unknown service %q", operation.Service)
 				}
+				if operation.Service == environment.TransportServiceID {
+					if err := s.levels.apply(operation, armed); err != nil {
+						return err
+					}
+					continue
+				}
 				if err := handler.Apply(operation); err != nil {
 					return err
 				}
 			case "injection_put", "injection_delete":
+				if operation.Kind == "injection_put" {
+					armed = operation.ID
+				}
 				if err := s.injections.ApplyJournal(operation); err != nil {
 					return err
 				}
@@ -2347,16 +2517,9 @@ func envInt(name string, fallback int) int {
 	}
 	return value
 }
-func allowedTurnHeader(name string) bool {
-	switch http.CanonicalHeaderKey(name) {
-	case "Content-Type", "Accept", "If-Match", "If-None-Match":
-		return true
-	}
-	return false
-}
-func selectedHeaders(headers http.Header) map[string]string {
+func selectedHeaders(headers http.Header, names []string) map[string]string {
 	result := map[string]string{}
-	for _, name := range []string{"Content-Type", "ETag", "Location"} {
+	for _, name := range names {
 		if value := headers.Get(name); value != "" {
 			result[name] = value
 		}

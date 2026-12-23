@@ -64,7 +64,7 @@ it, and read the handshake records. For the inbound `interface` listener it MUST
 invoke and probe at each declared level. All of it goes through the
 Operator-facing API.
 
-Expected record for the first connection attempt at each level:
+Expected record for the first connection to arrive at each level:
 
 | Level | `classical` | `compatible` | `enforced` |
 | --- | --- | --- | --- |
@@ -81,6 +81,10 @@ certificate is the client certificate Interceptor presents.
 
 Additional required assertions:
 
+- `plaintext` is satisfied by any connection at the level: some clients close the
+  connection on which encryption was declined and open another without it. Where
+  a row expects the application not to get through, no connection at that level
+  may complete or continue unencrypted.
 - `fallback` matches `compatible` in every row. At `unavailable`, its second
   client hello offers no post-quantum key exchange although its first did; the
   other targets' later hellos are unchanged.
@@ -167,7 +171,9 @@ state, assessment by Operator, and emulators instead of packaged servers.
 - Licenses for any newly used library MUST be added to the existing third-party
   notices.
 - The release qualification workflow MUST run the scenarios in section 2 against
-  the packaged release archive, not only from a source checkout.
+  the packaged release archive, not only from a source checkout. Every target
+  runs over the spool transport; at least one target per TLS implementation also
+  runs over the unix transport.
 
 ## 6. Acceptance
 

@@ -1,0 +1,9 @@
+server_version: 8.0.36
+accounts:
+  - username: orders_app
+    password_credential: mysql-password
+    database: orders
+queries:
+  - sql: "SELECT status FROM orders WHERE id = 'o-1'"
+    columns: [status]
+    rows: [[SHIPPED]]

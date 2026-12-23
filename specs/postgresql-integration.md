@@ -184,6 +184,19 @@ MUST remain enabled in qualification. PostgreSQL clients' CA configuration
 Certifi injection alone MUST NOT be assumed to configure a PostgreSQL driver.
 No target source edits or disabled verification may be required.
 
+The proxy's TLS MUST go through the shared layer defined in
+[`pqc/01-secure-connection-layer.md`](pqc/01-secure-connection-layer.md); the
+proxy MUST NOT configure TLS itself. A `postgresql` service MAY declare
+`encryption` and then follows
+[`pqc/05-protocol-emulators.md` section 9](pqc/05-protocol-emulators.md#9-managed-postgresql):
+encryption starts by upgrade, a `withhold` level refuses the encryption request
+and serves a client that continues unencrypted, a GSSAPI encryption request is
+refused, and a level switch closes the proxy's client connections. Without
+`encryption` the service runs at `interceptor-default` and, as before, rejects
+a session started without TLS; that rejection is now also recorded as a
+`plaintext_rejected` handshake record. Every connection attempt produces a
+handshake record.
+
 The endpoint MUST validate configured synthetic credentials, with a documented
 SCRAM-SHA-256 authentication baseline. TLS/channel-binding behavior MUST be
 explicit and tested; the proxy MUST NOT blindly relay a channel-bound

@@ -91,9 +91,16 @@ interceptor app build \
 
 Builds an application-specific wrapper image and records its lock under the
 data root. `--tag` is required. If the sealed Blueprint enables local TLS, this
-also generates the sandbox CA/server certificate, embeds only the public CA,
-stores the server keypair under private host application data, and records all
-material digests in the application lock.
+also generates one certificate chain for each declared certificate algorithm (a
+root, a server certificate and a caller client certificate) and any declared
+application identities, embeds only the public roots, stores the keypairs under
+private host application data, and records all material digests in the
+application lock. Root private keys are discarded after signing.
+
+The application lock is now schema version 2. A wrapper built by an earlier
+release is rejected with `application wrapper lock has schema version 1 and
+this release requires 2; rebuild the wrapper with interceptor app build`.
+Rebuild every wrapper after upgrading; no Blueprint change or reseal is needed.
 
 ```sh
 interceptor app verify \
@@ -104,7 +111,8 @@ interceptor app verify \
 
 Checks that the Sealed Environment and wrapper image still match the exact files
 and application image used during the build. `--image` can additionally require
-a particular wrapper image name.
+a particular wrapper image name. It also checks each certificate chain against
+its hostnames and each private key against its certificate.
 
 ## Start a session
 
@@ -112,7 +120,6 @@ a particular wrapper image name.
 interceptor run \
   --environment <directory> \
   [--model-provider <adapter>] \
-  --allow-model <model> \
   [--allow-model <model> ...] \
   [--provider-base-url <http-or-https-url>] \
   [--model-api-key-env <variable>] \
@@ -136,7 +143,23 @@ on excess. Managed restore retains the effective value. See the [file-management
 Required:
 
 - `--environment` identifies a sealed, built environment.
-- at least one `--allow-model` restricts request body model names.
+- at least one `--allow-model` restricts request body model names, when the
+  environment uses a model.
+
+A model-free environment (one whose application declares no `MODEL_BASE_URL`)
+starts with `--environment` and no model or embeddings option:
+
+```sh
+interceptor run --environment <directory>
+```
+
+Supplying any model or embeddings option to it fails before a target is created,
+naming the options to remove, for example `the environment declares no model
+endpoint (application.launch.environment.MODEL_BASE_URL), so it runs without
+model options; remove --model-provider, --allow-model`. No model connector is
+started and no model credential is resolved. `--credential-config` is not a
+model option, because HTTPS seams use it too. An environment that declares
+`MODEL_BASE_URL` keeps every existing rule.
 
 Provider options:
 
@@ -199,7 +222,13 @@ accept `--embeddings-base-url` or HTTP key options. See
 interceptor capabilities --environment <directory>
 ```
 
-Prints the deterministic manifest without starting a session. `interceptor run`
+Prints the deterministic manifest without starting a session. When
+`network.tls` is enabled the manifest includes the TLS catalog, every encryption
+level with its defaults written out, each service's and application listener's
+allowed levels, and the probe limit; see
+[Post-quantum cryptography testing](pqc-testing.md). It never contains listener
+addresses, the level a service is currently at, fixture contents or key
+material. `interceptor run`
 automatically serves the [local Operator API](local-api.md), including attach,
 v1alpha2 experiments, snapshot restore, confirmed stop and evidence. There is no
 separate `gateway` command, integration token or authentication configuration.

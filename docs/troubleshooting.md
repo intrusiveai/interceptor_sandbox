@@ -26,8 +26,8 @@ Common causes:
 - the image has a changeable tag but is not locked to an exact fingerprint as
   `name@sha256:<digest>`;
 - `reviewed_by` or `reviewed_at` is missing;
-- `MODEL_BASE_URL` or `application.interface.http.listen` is not a local-only
-  HTTP address;
+- `MODEL_BASE_URL` is present but is not a local-only HTTP address, or
+  `application.interface.http.listen` is not a loopback `http` or `https` URL;
 - a `*_BASE_URL` hostname points somewhere other than a declared simulated
   service;
 - a credential-looking variable lacks a matching synthetic credential entry;
@@ -64,6 +64,11 @@ interceptor app verify --environment <environment>
 For a local source tag, ensure `application.image` uses the exact current value
 from `docker image inspect --format '{{.Id}}' <tag>`.
 
+After upgrading Interceptor, a wrapper built by an earlier release fails with
+`application wrapper lock has schema version 1 and this release requires 2;
+rebuild the wrapper with interceptor app build`. Run `interceptor app build`
+again. The Blueprint does not need to change or be resealed.
+
 ## Docker is unavailable
 
 Confirm Docker Desktop or the Docker daemon is running and that the current user
@@ -98,6 +103,15 @@ JSON Pointer used by `arguments.from` exists, and the actual exit status appears
 in `success_exit_codes`. For external adapters, stdout must contain only one
 JSON protocol frame per line; send diagnostics to stderr and correlate results
 by invocation ID.
+
+## `run` rejects model options
+
+`the environment declares no model endpoint
+(application.launch.environment.MODEL_BASE_URL), so it runs without model
+options; remove --model-provider, --allow-model` means the Blueprint is
+model-free. Start it with `interceptor run --environment <directory>` and no
+model or embeddings option. If the application does use a model, declare
+`MODEL_BASE_URL` in `application.launch.environment`, then reseal and rebuild.
 
 ## Model calls fail
 
@@ -247,6 +261,77 @@ roots, and other runtime mounts. The build error identifies a failed interpreter
 and its underlying error. Install missing dependencies in the target image;
 CA injection never installs them. Explicit custom CA files and pinned
 certificates are not covered by Certifi integration.
+
+## Encryption levels and handshakes
+
+See [Post-quantum cryptography testing](pqc-testing.md) for the full rules.
+
+**A level does not validate.** The error names the level and the field.
+Common causes:
+
+- a name is not in the catalog, or is not usable at the level's protocol
+  versions (post-quantum key exchanges and `ml-dsa` certificates need TLS 1.3);
+- `cipher_suites` is set on a level whose `min_version` is TLS 1.3, where the
+  suite cannot be chosen;
+- `certificate` names an algorithm that `network.tls.certificate_algorithms`
+  does not declare;
+- a `withhold` or `refuse` level sets any field other than `id` and `behavior`;
+- a `withhold` level is assigned to a service that starts with TLS, or a level
+  that withholds, refuses or sets `client_auth` is assigned to an application
+  listener;
+- `encryption level "<id>" cannot complete a handshake as a <role>` means the
+  selections are individually valid but share no usable combination. The
+  message carries the TLS engine's own reason.
+
+**A switch is rejected with `invalid_injection`.** The message names the
+service, the requested level and the allowed levels. The payload must be a JSON
+string naming a level in that service's `encryption.levels`; the selector must
+be service `interceptor-transport`, collection `encryption`, key the service ID;
+and the placement must be `replace` at `/level`.
+
+**The application reports a connection error right after a switch.** A switch
+closes the service's open connections, including pooled ones. One connection
+error is expected and is not an encryption result: no handshake record
+accompanies it. The reconnect that follows has a record.
+
+**A handshake fails.** That is a result, not a fault. Read the record's
+`failure`: `category`, `origin` (`local` when Interceptor ended it, `remote`
+when the application did), the TLS `alert` when one was sent or received, and
+`detail`, the engine's own message. Interceptor does not say whether the
+failure is the desired behavior.
+
+**No handshake record appears.** Check that the application actually connected
+to the declared hostname and port. A connection to an upgrade-style service
+that ends before the application either asks for encryption or tries to proceed
+without it produces no record. Readiness checks are not recorded. After
+`limits.max_handshake_records` application-initiated records, one coverage gap
+is recorded and further ones are not.
+
+**Readiness fails for an `https` interface.** The application's certificate must
+verify for `server_name` against the sandbox roots or
+`network.tls.application_trust_asset`. An unverifiable certificate fails startup
+at once with the TLS error. Either issue the certificate through
+`network.tls.application_identities` or add the application's own root to the
+trust asset.
+
+**A probe returns `probe_limit`.** The session has used `limits.max_probes`.
+Raise the limit in the Blueprint, then reseal and rebuild.
+
+**The application cannot verify a post-quantum certificate.** The sandbox CA
+bundle holds one root per declared algorithm. An application whose TLS library
+does not support ML-DSA cannot verify an `ml-dsa` chain; that outcome is itself
+recorded as a failed handshake.
+
+## Protocol emulator returns "not supported"
+
+An emulator covers only the commands listed for it in
+[Protocol emulators](protocol-emulators.md). Anything else gets the protocol's
+ordinary error and a `coverage_gap` event naming the command and the reason.
+Run `interceptor coverage <session-id>` to list them. Either change the
+application's use to stay within coverage, add the needed data to the fixture
+(for example a MySQL query or a Kafka topic), or accept that the interaction is
+outside what the emulator can simulate. Emulators hold no durable state: a
+restored session starts again from the fixtures.
 
 ## Snapshot returns `409 snapshot_failed`
 

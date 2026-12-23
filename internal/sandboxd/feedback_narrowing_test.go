@@ -38,7 +38,7 @@ func TestFeedbackNarrowingPreservesNativeProfileAndRetainedReads(t *testing.T) {
 	if view.FeedbackProfile != "diagnostic" || view.CollectionState != "complete" || len(view.Entries) != 1 || view.Entries[0].Kind != "target_output" {
 		t.Fatalf("unexpected native view: %+v", view)
 	}
-	if len(view.Categories) != 4 {
+	if len(view.Categories) != len(adaptive.FeedbackKinds) {
 		t.Fatal(view.Categories)
 	}
 	for _, category := range view.Categories {

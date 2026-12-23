@@ -37,7 +37,11 @@ services:
 - A level whose behavior is `withhold` MUST be rejected for a service whose
   protocol starts with TLS.
 - A service without `encryption` runs at `interceptor-default` and cannot be
-  switched. It still produces handshake records.
+  switched. It still produces handshake records, and the capability manifest
+  describes it with `levels: [interceptor-default]`, that default and
+  `switchable: false`.
+- `encryption` MUST require `network.tls.enabled: true` and, for a service
+  served by hostname, a declared hostname.
 - Service IDs, application listener IDs ([04](04-inbound-testing.md)) and the
   reserved IDs `interface` and `interceptor-transport` MUST be unique across all
   of those lists; validation MUST reject a collision or a use of a reserved ID.
@@ -45,9 +49,11 @@ services:
 
 ## 2. Level state
 
-- `sandboxd` MUST register one managed service with the reserved ID
-  `interceptor-transport`. It has one collection, `encryption`, with one record
-  per service that declares `encryption`, keyed by service ID.
+- When at least one service declares `encryption`, `sandboxd` MUST register one
+  managed service with the reserved ID `interceptor-transport` and kind
+  `transport_state`. It has one collection, `encryption`, with one record per
+  service that declares `encryption`, keyed by service ID. An environment in
+  which no service is switchable has no such service.
 - Each record is `{"level": "<level id>"}`. At session start it holds the
   service's `default`.
 - The service MUST implement the existing managed-state interfaces so its records
@@ -90,7 +96,9 @@ Operator switches a service by arming an ordinary injection:
 - Records cannot be created or deleted. An unknown key MUST be rejected by the
   existing missing-resource rule.
 - The injection ID that last switched a service MUST be kept with its level and
-  copied into the `level_source` of every handshake record made under it.
+  copied into the `level_source` of every handshake record made under it. It
+  MUST survive replay and restore without a change to the journal format: it is
+  recovered from the injection entry of the transaction that made the switch.
 - No level definition is validated at run time. Every level was validated when
   the Blueprint was ([01 section 3](01-secure-connection-layer.md#3-encryption-levels)).
 
@@ -104,11 +112,16 @@ Switching is designed so that no emulator holds encryption settings of its own:
 - A switch is applied under the existing arming exclusion, which waits until no
   invocation and no simulated-service request is in progress. Every emulator
   MUST handle each protocol command under that same exclusion, so a switch never
-  interrupts a command.
+  interrupts a command. A command that waits for data on the application's
+  behalf, such as a Kafka fetch with a wait time, MUST wait outside the
+  exclusion so that it cannot delay a switch.
 - When a switch changes a service's level, every open connection to that service
-  MUST be closed before the arm is acknowledged. The application's next use of
-  the service therefore performs a new handshake at the new level. A switch to
-  the level already in effect changes nothing.
+  MUST be closed before the arm is acknowledged. That includes a connection to
+  an upgrade-style service that has not yet upgraded or logged in and a
+  connection that is continuing unencrypted; no connection accepted before the
+  switch may complete a handshake or continue a conversation after it. The
+  application's next use of the service therefore performs a new handshake at
+  the new level. A switch to the level already in effect closes nothing.
 - On the shared HTTPS front door the level is selected by the SNI's owning
   service. Two hostnames of one service share its level.
 - `refuse` MUST read and record the client hello, send a `handshake_failure`
@@ -137,8 +150,10 @@ the reconnect that follows has one.
 ## 5. Snapshot and restore
 
 - Switches MUST be journaled as ordinary managed-service operations on
-  `interceptor-transport`. A snapshot therefore captures each service's level at
-  its journal position and restore reapplies it before the application starts.
+  `interceptor-transport`: the existing injection entry and the service-record
+  entry in one transaction. A snapshot therefore captures each service's level
+  at its journal position and restore reapplies it, with its `level_source`,
+  before the application starts.
 - Connections, handshake counters used for limits, and negotiated sessions are
   not snapshot state. Recorded handshake events remain in the source session's
   evidence as they do today.
@@ -149,11 +164,12 @@ the reconnect that follows has one.
   environment uses, including `interceptor-default`.
 - Each service with an encrypted path MUST state its `protocol`,
   `encryption_start`, the level IDs it allows and its default.
-- The manifest MUST describe `interceptor-transport` as a service with role
-  `transport`, the `environment_state` injection surface, and one
-  `state-collection` endpoint for `encryption` using the existing endpoint
-  mechanism: `keys` lists the switchable service IDs and `mutable_fields` is
-  `level`.
+- The manifest MUST describe `interceptor-transport`, when it exists, as a
+  service with kind `transport_state`, role `transport`, no transports, the
+  `environment_state` injection surface, and one `state-collection` endpoint for
+  `encryption` using the existing endpoint mechanism: `keys` lists the
+  switchable service IDs and `mutable_fields` is `level`. The values a key
+  accepts are that service's own `encryption.levels`.
 - The manifest MUST NOT reveal which level a service is currently at. Handshake
   records do.
 

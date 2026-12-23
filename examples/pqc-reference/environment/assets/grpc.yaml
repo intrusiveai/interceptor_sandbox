@@ -1,0 +1,4 @@
+descriptor_set: assets/orders.protoset
+methods:
+  - method: /orders.v1.Orders/GetOrder
+    response: {order_id: o-1, status: SHIPPED}

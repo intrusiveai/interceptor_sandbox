@@ -1,0 +1,7 @@
+base_dn: dc=corp,dc=test
+accounts:
+  - bind_dn: cn=orders,ou=services,dc=corp,dc=test
+    password_credential: ldap-password
+entries:
+  - dn: uid=alice,ou=people,dc=corp,dc=test
+    attributes: {uid: [alice], mail: [alice@corp.test]}

@@ -13,7 +13,13 @@ application.
   credential or validate a provider.
 - For such an environment `interceptor run` MUST start with no model or
   embeddings option. If any is supplied it MUST fail before creating a target,
-  stating that the environment declares no model endpoint.
+  stating that the environment declares no model endpoint and naming every
+  supplied option to remove. `--credential-config` is not a model option,
+  because HTTPS seams use it too.
+- `interceptor run` MUST check in this order: usage, the evidence and spool
+  limits, the sealed environment, and then the model options, so that whether
+  model options are required or rejected is decided from the verified
+  environment.
 - When `MODEL_BASE_URL` is present, every existing rule is unchanged, including
   the requirement for at least one `--allow-model`.
 - The capability manifest of a model-free environment MUST omit the
@@ -42,21 +48,27 @@ application:
   Names MUST match `^[a-z][a-z0-9_]{0,62}$` and be unique within the path.
   Validation MUST reject two operations with the same method whose paths are
   identical after every placeholder is replaced by the same token.
+- The path of an operation that declares no placeholder MUST be sent exactly as
+  before, with no re-encoding.
 - An invocation that names such an operation MUST supply `path_parameters` with
   exactly the declared names. Each value MUST be 1 to 1,024 bytes, MUST NOT be
   `.` or `..`, and MUST be percent-encoded so that it can never add, remove or
   split a path segment.
 - `query` (default false) permits the invocation to supply a raw query string of
-  at most 8 KiB with no leading `?`, no `#` and no control characters. It is
-  forwarded unchanged.
+  at most 8 KiB with no leading `?`, no `#`, and no space or control character.
+  It is forwarded unchanged.
 - `request_headers` extends the four headers forwarded today. Names are
   case-insensitive. Validation MUST reject hop-by-hop headers, `Host`,
   `Content-Length` and the configured inbound identity header. Headers that are
   not declared continue not to be forwarded.
 - `response_headers` extends the three response headers returned today.
 - `path_parameters` and `query` are valid only with the `operation` form of an
-  invocation. The method-and-path form keeps exact matching and MUST NOT match a
-  path that contains a placeholder.
+  invocation. The method-and-path form, and the application URL that forwards
+  native requests, keep exact matching and MUST NOT match a path that contains a
+  placeholder.
+- A missing, extra or invalid path parameter, or a query on an operation that
+  does not declare `query: true`, MUST be rejected with `invalid_turn` (HTTP 400)
+  before a turn is reserved and before any connection is made.
 - The capability manifest MUST list each operation's placeholders, `query` flag
   and declared header names.
 - Delivery contracts continue to describe the request and response bodies only.
@@ -85,8 +97,12 @@ application:
 ```
 
 - `application.interface.http.listen` MAY be an `https` loopback URL. It then
-  requires `server_name`, a DNS name used for SNI and for certificate
-  verification. This listener has the reserved ID `interface`.
+  MUST name a port and requires `server_name`, a DNS name used for SNI and for
+  certificate verification. This listener has the reserved ID `interface`.
+  `server_name` and `encryption` MUST be rejected when `listen` is not an
+  `https` URL.
+- Every application TLS listener requires `network.tls.enabled: true`, which
+  provides the sandbox roots and certificates.
 - `application.listeners` declares further listeners that start with TLS. Each
   has a unique `id`, a loopback `listen` address, a `server_name` and an optional
   `protocol` of `https`, `grpc` or `tls` (default). They can be probed but not
@@ -104,7 +120,8 @@ application:
   identity. Either way Interceptor verifies it as
   [01 section 4](01-secure-connection-layer.md#4-certificates-and-trust)
   requires. At the default level, a certificate that does not verify MUST fail
-  readiness with the engine's original error.
+  readiness at once with the engine's original error; readiness MUST NOT keep
+  retrying until the startup timeout.
 - Readiness checks to an `https` interface use the listener's default level and
   are not recorded as handshakes.
 - A listener's level is chosen per call. It is not stored, is not snapshot state
@@ -125,9 +142,16 @@ application:
   result has `status: error`, the engine's original error text and the
   `connection` record. The invocation counts against the turn limit as other
   failed invocations do.
-- A level the listener does not declare MUST be rejected before any connection is
-  made and before a turn is reserved, naming the listener, the requested level
-  and the levels it allows.
+- A level the listener does not declare MUST be rejected with `invalid_turn`
+  (HTTP 400) before any connection is made and before a turn is reserved, naming
+  the listener, the requested level and the levels it allows.
+- The record's `level_source` is the operation that named the level; for an
+  invocation made through the native control API without an Operator operation
+  it is the turn ID.
+- A native request that arrives on the application bridge for an `https`
+  interface MUST be forwarded over a new connection at the default level and
+  recorded with operation `application_bridge`
+  ([02 section 2](02-handshake-evidence.md#2-recording-rules)).
 - Non-HTTP interface kinds are unchanged and reject `connection`,
   `path_parameters` and `query`.
 
@@ -155,16 +179,18 @@ Operation body, carried in the existing operation envelope:
 - Interceptor connects, completes or fails the handshake within the layer's
   deadline, closes the connection cleanly without writing application data,
   writes one client-role handshake record, and returns it.
-- A probe at a level that names a `certificate` waits up to one second for the
-  application to reject it, as
+- When the application asked for a client certificate and Interceptor presented
+  the level's `certificate` in a TLS 1.3 handshake, the probe waits up to one
+  second for the application to reject it, as
   [01 section 5](01-secure-connection-layer.md#5-layer-responsibilities)
-  requires.
+  requires. A probe that presented no certificate MUST NOT wait.
 - A handshake that fails is a successful probe: the response status is 200 and
   the body is `{"record": {...}, "probes_consumed": n, "maximum_probes": m}`.
-- Errors: `invalid_connection_probe` for a malformed body, an unknown listener or
-  a level the listener does not declare (with the specific reason);
-  `probe_limit` when the limit is exhausted; and the existing attempt-binding,
-  session-state and evidence-storage errors.
+- Errors: `invalid_connection_probe` (HTTP 400) for a malformed body, an unknown
+  listener or a level the listener does not declare (with the specific reason);
+  `probe_limit` (HTTP 429) when the limit is exhausted, in which case no
+  connection is made; and the existing attempt-binding, session-state and
+  evidence-storage errors.
 - A probe is not a turn. It does not consume the turn limit, creates no turn ID
   and has no observation view. Its record is returned directly and remains
   available through `operation.status`.
@@ -173,9 +199,12 @@ Operation body, carried in the existing operation envelope:
 ## 6. Limits
 
 - Add `limits.max_probes` (default 2,000; 1 to 100,000). Consumption MUST be
-  stored with the existing consumed budgets so that a restored session continues
-  from the snapshot's count.
-- The capability manifest MUST report the limit.
+  stored with the existing consumed budgets, as `consumed.probes` in session
+  metadata (omitted when zero), so that a restored session continues from the
+  snapshot's count. The default MUST be applied when the limit is read and MUST
+  NOT be written into the Blueprint.
+- The capability manifest MUST report the limit as `limits.maximum_probes` when
+  the application declares at least one TLS listener, and omit it otherwise.
 
 ## 7. Tests
 

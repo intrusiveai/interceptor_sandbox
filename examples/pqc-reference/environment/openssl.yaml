@@ -1,0 +1,104 @@
+---
+# Template for the targets on a TLS library other than Go's. It declares the
+# same levels as environment.yaml and one dependency. render.sh substitutes
+# @POLICY@, @DEFAULT_LEVEL@, @SERVER_IDENTITY_ALGORITHM@ and
+# @APPLICATION_IMAGE@; everything else is the same for every policy.
+api_version: interceptor.dev/v1alpha1
+kind: Environment
+metadata:
+  name: pqc-reference-@POLICY@
+  version: '1'
+  description: Model-free target that uses its image's own OpenSSL defaults, with one HTTPS dependency.
+  reviewed_by: pqc-reference
+  reviewed_at: '2026-12-22T00:00:00Z'
+adaptive:
+  feedback_profiles: [black-box]
+application:
+  image: @APPLICATION_IMAGE@
+  launch:
+    command: [python3, /app/target.py]
+    workdir: /app
+    environment:
+      PQC_CA_BUNDLE: /opt/interceptor/tls/ca.pem
+      PQC_TLS_CERT: /run/interceptor-app-tls/target/certificate.pem
+      PQC_TLS_KEY: /run/interceptor-app-tls/target/private-key.pem
+      PQC_API_ADDRESS: api.sandbox.test:443
+    # A file path, not a secret.
+    credential_name_exceptions: [PQC_TLS_KEY]
+  interface:
+    kind: http
+    startup_timeout_ms: 30000
+    turn_timeout_ms: 60000
+    http:
+      listen: https://127.0.0.1:8443
+      server_name: target.sandbox.test
+      health_path: /healthz
+      encryption:
+        default: @DEFAULT_LEVEL@
+        levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12]
+    operations:
+      - {id: status, method: GET, path: /status}
+      - {id: check-api, method: POST, path: /check/api}
+  persistence:
+    snapshot_capable: true
+    mutable_roots: [/state/app]
+    quiesce:
+      kind: none
+limits:
+  max_turns: 400
+  max_probes: 100
+  max_snapshots: 3
+  max_wall_seconds: 1800
+
+network:
+  dns:
+    enabled: true
+  tls:
+    enabled: true
+    trust_mode: bundle
+    certificate_algorithms: [ecdsa-p256, ml-dsa-65]
+    application_identities:
+      - id: target
+        usage: server
+        algorithm: @SERVER_IDENTITY_ALGORITHM@
+        hostnames: [target.sandbox.test]
+    encryption_levels:
+      - id: pq
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [X25519MLKEM768]
+        certificate: ml-dsa-65
+      - id: pq-classical-cert
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [X25519MLKEM768]
+        certificate: ecdsa-p256
+      - id: classical-pq-cert
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ml-dsa-65
+      - id: classical-tls13
+        min_version: TLS1.3
+        max_version: TLS1.3
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ecdsa-p256
+      - id: tls12
+        min_version: TLS1.2
+        max_version: TLS1.2
+        key_exchanges: [x25519, secp256r1, secp384r1, secp521r1]
+        certificate: ecdsa-p256
+      - id: no-encryption
+        behavior: withhold
+      - id: unavailable
+        behavior: refuse
+
+services:
+  - id: api
+    kind: fixture_http
+    listen: 127.0.0.1:18101
+    hostnames: [api.sandbox.test]
+    fixtures: assets/orders-http.yaml
+    encryption:
+      default: @DEFAULT_LEVEL@
+      levels: [pq, pq-classical-cert, classical-pq-cert, classical-tls13, tls12, unavailable]

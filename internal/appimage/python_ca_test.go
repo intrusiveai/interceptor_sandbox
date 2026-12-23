@@ -17,11 +17,11 @@ func TestPythonCAInstallation(t *testing.T) {
 		t.Skip("Python unavailable; real package integration also runs in Docker qualification")
 	}
 	root := t.TempDir()
-	material, err := generateTLSMaterial(time.Now(), []string{"fixture.test"})
+	material, err := generateTLSMaterial(time.Now(), blueprintFor("fixture.test"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := generateTLSMaterial(time.Now(), []string{"original.test"})
+	original, err := generateTLSMaterial(time.Now(), blueprintFor("original.test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestPythonCAInstallation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(ca, material.ca)
+	write(ca, material.bundle)
 	var interpreters, modules, bundles []string
 	for _, name := range []string{"one", "two"} {
 		venv := filepath.Join(root, name)
@@ -46,7 +46,7 @@ func TestPythonCAInstallation(t *testing.T) {
 		}
 		module := filepath.Join(strings.TrimSpace(string(out)), "certifi.py")
 		bundle := filepath.Join(venv, "cacert.pem")
-		write(bundle, original.ca)
+		write(bundle, original.bundle)
 		literal, _ := json.Marshal(bundle)
 		write(module, []byte("def where(): return "+string(literal)+"\n"))
 		interpreters = append(interpreters, interpreter)
@@ -68,7 +68,7 @@ func TestPythonCAInstallation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.HasPrefix(data, original.ca) || bytes.Count(data, bytes.TrimSpace(material.ca)) != 1 {
+			if !bytes.HasPrefix(data, original.bundle) || bytes.Count(data, bytes.TrimSpace(material.bundle)) != 1 {
 				t.Fatal("roots lost or duplicated")
 			}
 			info, _ := os.Stat(bundle)
@@ -88,7 +88,7 @@ func TestPythonCAInstallation(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(bundles[0])
-		if bytes.Count(data, bytes.TrimSpace(material.ca)) != 1 {
+		if bytes.Count(data, bytes.TrimSpace(material.bundle)) != 1 {
 			t.Fatal("shared CA duplicated")
 		}
 	})
@@ -124,7 +124,7 @@ func TestPythonCAInstallation(t *testing.T) {
 		}
 		literal, _ := json.Marshal(bundles[0])
 		write(modules[0], []byte("def where(): return "+string(literal)+"\n"))
-		write(bundles[0], original.ca)
+		write(bundles[0], original.bundle)
 		if err := os.Chmod(bundles[0], 0444); err != nil {
 			t.Fatal(err)
 		}

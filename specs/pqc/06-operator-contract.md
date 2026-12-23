@@ -39,34 +39,44 @@ layer.
 The native manifest keeps its current API version and gains the following. All of
 it MUST be deterministic, sorted and bound into the existing manifest digest.
 
-- `network.transport`: what this environment can exercise.
+- `network.transport`: what this environment can exercise. It is present
+  whenever `network.tls.enabled` is true and absent otherwise.
   - `engine`: implementation name and version.
   - `versions`: protocol version names.
   - `key_exchanges`: `name`, `class` and `versions` for each entry.
   - `cipher_suites`: `name`, `versions`, `key_exchange` and `controllable`.
   - `certificate_algorithms`: `name`, `class` and `versions` for each algorithm
     the environment declares.
-  - `observe_only`: the properties that cannot be controlled in each role.
+  - `observe_only`: an object `{"server": [...], "client": [...]}` listing, for
+    each role Interceptor takes, the properties that can be recorded but not
+    controlled.
   - `levels`: the complete definition of every encryption level the environment
-    uses, including `interceptor-default`, with every default expanded to
-    concrete names.
-- `listeners`: every declared application listener, each with `id`, `protocol`,
-  `alpn` and, when it uses TLS, an `encryption` object with `levels` and
-  `default`. The `interface` listener is included for the HTTP interface kind.
+    declares, including `interceptor-default`, sorted by `id`, with every
+    default expanded to concrete names.
+- `listeners`: every declared application TLS listener, each with `id`,
+  `protocol`, `alpn` and an `encryption` object with `levels` and `default`. The
+  `interface` listener is included when the HTTP interface is `https`. The field
+  is omitted when there is no such listener.
 - `services`:
   - new `kind` values `tls_endpoint`, `grpc_fixture`, `mysql`, `ldap`, `kafka`,
     `redis` and `mongodb`;
   - an `encryption` object on every service with an encrypted path, holding
-    `protocol`, `encryption_start`, `levels`, `default` and `switchable`. The
-    existing `transports` list keeps its current meaning;
-  - the `interceptor-transport` service with role `transport` and its
-    `state-collection` endpoint
-    ([03 section 6](03-service-encryption-levels.md#6-discovery)).
+    `protocol`, `encryption_start`, `levels`, `default` and `switchable`. A
+    service that declares no `encryption` in the Blueprint has `levels:
+    ["interceptor-default"]` and `switchable: false`. The existing `transports`
+    list keeps its current meaning for existing kinds; an emulator lists its
+    protocol name and, when it has an encrypted path, that name followed by
+    `+tls`, and has no injection surface;
+  - the `interceptor-transport` service with kind `transport_state`, role
+    `transport` and its `state-collection` endpoint
+    ([03 section 6](03-service-encryption-levels.md#6-discovery)), present only
+    when at least one service is switchable.
 - `operations`: `path_parameters`, `query`, `request_headers` and
   `response_headers` for each operation that declares them.
-- `limits.maximum_probes`.
-- `feedback.kinds` includes `transport_handshake`.
-- `cross_vm_operations` includes `connection.probe`.
+- `limits.maximum_probes`, present only when a listener is declared.
+- `feedback.kinds` includes `transport_handshake`, in every environment.
+- `cross_vm_operations` includes `connection.probe`, in every environment.
+  These two additions change the manifest digest of every environment.
 - A model-free environment omits the model injection surfaces and profiles.
 
 The manifest MUST NOT contain listener addresses or ports, the level a service is
@@ -87,13 +97,16 @@ anything about model providers. `oracle_types` gains no value.
   manifest: the `interceptor-transport` service, the `encryption` collection, the
   target service's ID as the key, and one of that service's `levels` as the
   value.
-- New error codes: `invalid_connection_probe` and `probe_limit`. A handshake that
-  fails is a result, not an error.
+- New error codes: `invalid_connection_probe` (HTTP 400) and `probe_limit`
+  (HTTP 429). An invalid request shape or level on `application.invoke` uses
+  `invalid_turn` (HTTP 400). A handshake that fails is a result, not an error.
 
 ## 5. Observations and evidence
 
 - The observation view schema MUST describe the `transport_handshake` category
-  and entry, and that the entry's artifact is a JSON array of handshake records.
+  and entry, and that the entry's artifact is an `application/json` array of
+  handshake records that is read with `observation.content.read` and is not
+  repeated inline.
 - The evidence schemas MUST describe the `transport_handshake` event.
 - The handshake record's `record_version`, field set and omission rules are part
   of the contract because Operator parses them. Changing any of them is a

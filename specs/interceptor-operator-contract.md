@@ -89,8 +89,10 @@ The digest value MUST NOT be embedded in the document itself. The export command
 MUST emit those same bytes unchanged so an independent hash matches the API.
 
 This response extension originally advanced the contract to `0.2.0`; the
-exported evidence agreement introduced `0.3.0`; target discovery below advances
-the current contract to `0.4.0`.
+exported evidence agreement introduced `0.3.0`; target discovery below advanced
+it to `0.4.0`; native model-response injection advanced it to `0.5.0`; and
+post-quantum cryptography testing below advances the current contract to
+`0.6.0`.
 Scope-only documentation corrections do not independently require a version bump.
 This read-only endpoint MUST be available
 before campaign attachment, require no campaign or session identifier, and perform
@@ -294,3 +296,29 @@ mapping. This consumed-output extension MUST advance the contract to `0.4.0`.
 The evidence formats introduced in `0.3.0` MUST remain unchanged. See
 [discovery requirements](discoverable-injection-targets.md). A new route or
 injection API MUST NOT be introduced for discovery alone.
+
+## Encryption levels, probes and handshake records
+
+The contract MUST describe the Operator interactions listed in
+[`pqc/06-operator-contract.md`](pqc/06-operator-contract.md): the capability
+fields that state what can be tested, the `interceptor-transport`
+`state-collection` target that switches a service's encryption level through
+the existing `injection.arm` operation, the `path_parameters`, `query` and
+`connection` fields of `application.invoke`, the new `connection.probe`
+operation and its result through `operation.status`, the `transport_handshake`
+feedback kind, and the `transport_handshake` evidence event. These changes MUST
+advance the contract to `0.6.0`. Agreements introduced by earlier versions MUST
+remain unchanged.
+
+- The encryption level definition and the handshake record MUST each be defined
+  once and referenced wherever they appear. The record's `record_version`, field
+  set and omission rules are consumed output and MUST be treated as contract
+  changes when they change.
+- The contract MUST describe observations only. It MUST NOT contain a field that
+  states whether an application is compatible with or enforces post-quantum
+  cryptography; Operator assesses the records.
+- Blueprint fields, fixture formats, wrapper build and certificate generation,
+  the toolchain, `interceptor run` options and limit configuration are
+  Interceptor-only and MUST NOT become contract capabilities.
+- Operator treats unknown native enumeration values as incompatibilities.
+  Operator and Interceptor MUST therefore be updated together for this version.

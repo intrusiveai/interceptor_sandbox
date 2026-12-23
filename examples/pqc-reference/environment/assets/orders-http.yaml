@@ -1,0 +1,7 @@
+rules:
+  - id: get-order
+    priority: 1
+    match: {method: GET, path: /orders/o-1}
+    response:
+      status: 200
+      json: {order_id: o-1, status: SHIPPED}

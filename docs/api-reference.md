@@ -28,7 +28,8 @@ Errors use:
 For an HTTP application, the application base URL accepts the application's
 native request and response format. Only method/path pairs declared by
 `application.interface.operations` are forwarded; undeclared routes return
-`501`.
+`501`. Matching is exact: an operation whose path contains a `{name}`
+placeholder is reached only through a turn that names the operation.
 
 ```sh
 curl -sS -X POST "$APPLICATION_URL/invoke" \
@@ -76,6 +77,28 @@ paths. `cross_vm_operations` is the exact gateway operation vocabulary and
 selector fields, and response/state carrier classes. `network` reports the
 closed DNS policy and query ceiling plus HTTP/HTTPS front-door and TLS trust
 capabilities without exposing listener addresses or certificate material.
+
+When `network.tls` is enabled the manifest also describes what can be tested
+with encryption levels:
+
+- `network.transport`: the TLS engine and its version; the catalog of protocol
+  versions, key exchanges, cipher suites and certificate algorithms; `observe_only`,
+  the properties that can be recorded but not chosen; and `levels`, every level
+  with its defaults written out.
+- `listeners`: each application TLS listener with its `protocol`, the `alpn`
+  Interceptor offers, and `encryption` (`levels` and `default`). Omitted when
+  there is none.
+- On each service with an encrypted path, `encryption`: `protocol`,
+  `encryption_start` (`direct` or `upgrade`), `levels`, `default` and
+  `switchable`.
+- The `interceptor-transport` service, when at least one service is switchable.
+- On each HTTP operation: `path_parameters`, `query`, `request_headers` and
+  `response_headers` when declared.
+- `limits.maximum_probes`, when a listener is declared.
+
+A model-free environment omits the model injection surfaces and profiles. The
+manifest never states which level a service is currently at. See
+[Post-quantum cryptography testing](pqc-testing.md).
 
 ### `POST /v1/artifacts` and `GET /v1/artifacts/{digest}`
 
@@ -157,6 +180,32 @@ HTTP applications also accept the original route form for compatibility:
 Choose one form: `operation`/`input` cannot be combined with `method`/`path` or
 legacy `body`, and `input` and `body` cannot both be present.
 
+The operation form accepts three further optional fields for an HTTP
+application:
+
+```json
+{
+  "operation": "get-order",
+  "path_parameters": {"order_id": "o-1"},
+  "query": "expand=items",
+  "headers": {"X-Tenant-ID": "tenant-7"},
+  "connection": {"level": "classical-tls13"}
+}
+```
+
+- `path_parameters` supplies exactly the placeholders the operation's path
+  declares.
+- `query` is a raw query string, allowed only when the operation declares
+  `query: true`.
+- `connection.level` names one of the levels declared for an `https` interface.
+  It is rejected for any other interface. Omitted, the interface's default level
+  is used.
+
+A missing, extra or invalid path parameter, a query the operation does not
+allow, or a level that is not declared returns `400` / `invalid_turn` before a
+turn is used or any connection is made. See
+[request shapes](application-interfaces.md#request-shapes).
+
 Adaptive turns include `attempt_id`, `payload_digest`, and optionally
 `artifact_digest`. The attempt/payload must already be registered.
 
@@ -170,7 +219,8 @@ expects a user credential.
 In the compatibility form, `body` is also base64. The decoded request is
 limited to 2 MiB. `method` and `path` must match one declared HTTP operation.
 Only `Content-Type`, `Accept`, `If-Match`, and
-`If-None-Match` request headers are forwarded. Interceptor associates model and
+`If-None-Match` request headers are forwarded, plus any the operation lists in
+`request_headers`. Interceptor associates model and
 service observations with the active invocation internally; applications do not
 need to supply or forward a turn header.
 
@@ -191,7 +241,14 @@ The response is:
 
 `status` is `complete` or `error`; an error turn also contains `error`. Response
 bodies are base64. Command results may also include `exit_code`. Only
-`Content-Type`, `ETag`, and `Location` HTTP response headers are retained.
+`Content-Type`, `ETag`, and `Location` HTTP response headers are retained, plus
+any the operation lists in `response_headers`.
+
+For an `https` interface the result also contains `connection`, the
+[handshake record](pqc-testing.md#read-a-handshake-record) of the connection
+the invocation was made over. Each invocation uses a new connection. When the
+handshake does not complete, the turn finishes with `status: "error"` and the
+record explains why: a failed handshake is a result, not an API error.
 
 ### `GET /v1/turns/{turn-id}`
 
@@ -234,6 +291,57 @@ For `scope: next_turn`, the top-level request must also include
 [Injections and evaluation](injections-and-evaluation.md). Arming validates the
 target against the sealed per-service or filesystem-namespace capability;
 unknown targets and static attacker responses fail immediately.
+
+An `environment_state` injection on service `interceptor-transport`, collection
+`encryption`, switches a service's encryption level; see
+[switching a level](injections-and-evaluation.md#switching-a-services-encryption-level).
+
+### `POST /v1/probes`
+
+Performs one handshake to a declared application TLS listener and closes the
+connection without sending application data. No turn is created and the turn
+limit is not affected.
+
+```json
+{"listener": "orders-grpc", "level": "pq"}
+```
+
+`listener` is `interface` for an `https` application interface, or the ID of an
+entry in `application.listeners`. `level` is optional and defaults to the
+listener's default. The response is:
+
+```json
+{
+  "record": {
+    "record_version": 1,
+    "interface": "orders-grpc",
+    "role": "client",
+    "protocol": "grpc",
+    "encryption_start": "direct",
+    "connection_id": "conn-000019",
+    "level": "pq",
+    "level_source": "op-17",
+    "outcome": "completed",
+    "negotiated": {
+      "version": "TLS1.3",
+      "key_exchange": "X25519MLKEM768",
+      "cipher_suite": "TLS_AES_128_GCM_SHA256",
+      "alpn": "h2"
+    },
+    "operation": "connection.probe",
+    "operation_id": "op-17"
+  },
+  "probes_consumed": 3,
+  "maximum_probes": 2000
+}
+```
+
+A handshake that fails still returns `200` with the record. An unknown listener
+or a level the listener does not declare returns `400` /
+`invalid_connection_probe`. Once `limits.max_probes` is reached, further probes
+return `429` / `probe_limit` and make no connection. This route is used by the
+`connection.probe` operation; the cooperative relay does not expose it
+directly.
 
 ### `GET /v1/injections`
 
@@ -349,7 +457,7 @@ or every change made to the environment.
 - `409` the session is in the wrong state, the application could not reach a
   safe save point, or snapshot creation failed
 - `413` body or capture limit exceeded
-- `429` turn limit exhausted
+- `429` turn or probe limit exhausted
 - `501` unsupported application, synthetic-service, sink, or model route
 - `500` integrity or evaluation failure
 

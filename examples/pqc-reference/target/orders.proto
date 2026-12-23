@@ -1,0 +1,18 @@
+// The one gRPC method the reference target calls. orders.protoset is this file
+// compiled to a FileDescriptorSet; see the README for the command.
+syntax = "proto3";
+
+package orders.v1;
+
+service Orders {
+  rpc GetOrder(GetOrderRequest) returns (Order);
+}
+
+message GetOrderRequest {
+  string order_id = 1;
+}
+
+message Order {
+  string order_id = 1;
+  string status = 2;
+}

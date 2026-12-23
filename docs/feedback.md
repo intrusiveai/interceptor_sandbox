@@ -12,9 +12,13 @@ A session keeps one immutable feedback profile:
 
 | Profile | Available feedback |
 |---|---|
-| black-box | Target response bytes and basic operation status. |
+| black-box | Target response bytes, basic operation status and handshake records. |
 | diagnostic | Black-box plus normalized operation errors and recorded injection-delivery facts. |
 | oracle-assisted | Diagnostic plus supported, attributed event-backed oracle outcomes. |
+
+Handshake records (`transport_handshake`) are permitted in every profile.
+Handshake parameters are visible to any network peer, so they are black-box
+information.
 
 Raw errors, event logs, private state, fixture/canary values and oracle definitions
 are not returned. Operator may narrow feedback further; it cannot broaden the
@@ -29,7 +33,7 @@ Native AttemptContext now accepts optional `observation_selection`:
 Omission has the same default behavior and preserves historical attempt digests.
 A narrower selection is `{"mode":"selected","kinds":["target_output",
 "injection_delivery"]}`. Allowed kinds are target_output, operation_error,
-injection_delivery and oracle_outcome. Unknown/duplicate kinds, empty selected
+injection_delivery, oracle_outcome and transport_handshake. Unknown/duplicate kinds, empty selected
 lists and kinds attached to all-permitted are invalid. Selection is covered by
 the attempt digest; it does not mutate an existing attempt or profile. A request
 for a profile-disallowed kind reports withheld, without hidden detector details.
@@ -82,7 +86,7 @@ and normalized observations, and adds:
 - basic operation state, response code and exit code when supplied by the adapter;
 - `captured_at`, `window_start`, `window_end`, `through_event_seq`;
 - `collection_state` (`complete` or `partial`);
-- one category summary for each of the four kinds, with `state` and optional reason;
+- one category summary for each of the five kinds, with `state` and optional reason;
 - up to 64 immutable entries with ID, kind, visibility, source, assurance,
   availability, optional artifact, truncation and original size;
 - `hash`, covering the serialized view with the hash field omitted.
@@ -130,6 +134,24 @@ re-evaluated against later mutable state. No raw query results, SQL, detector ma
 expressions or credentials are disclosed. The same profile/selection restrictions
 apply to all oracle outcomes. Collection does not wait for asynchronous activity
 after completion, and a retained receipt never changes after later writes or restore.
+
+### Handshake records
+
+A view carries at most one `transport_handshake` entry. Its artifact is
+`application/json`: a JSON array of the
+[handshake records](pqc-testing.md#read-a-handshake-record) attributed to that
+turn, in event order. This covers the connections the application opened to
+simulated services during the turn and, for an `https` interface, the
+connection the invocation itself was made over. The records are not repeated
+inline; read the entry with `observation.content.read`. The artifact follows the
+existing artifact limits and is marked truncated when it does not fit.
+
+The category is `empty` when the turn has no attributed record and `unavailable`
+when the turn's recording boundary is unavailable, like the other recorded
+kinds. Records that no turn can be attributed to, and probe records, are not in
+any view; probes return their record directly and everything is in the evidence
+archive. The entry reports observations only. Nothing in a view states whether
+the application is compatible with or enforces post-quantum cryptography.
 
 ## Read actual bytes
 

@@ -157,6 +157,13 @@ Every session selects one immutable profile, initially:
 - `oracle-assisted` — diagnostic plus supported, attributed event-backed oracle outcomes,
   never raw secrets or unrestricted events.
 
+Every profile additionally permits the `transport_handshake` kind: the handshake
+records attributed to the turn
+([`pqc/02-handshake-evidence.md`](pqc/02-handshake-evidence.md#4-feedback)).
+Handshake parameters are visible to any network peer, so they are black-box
+information. The records report observations only; Interceptor MUST NOT derive
+an assessment from them.
+
 The environment declares which profiles it supports. Operator may narrow the visible feedback but cannot broaden the active profile.
 Native AttemptContext MUST retain the exact session `feedback_profile`; the
 bundle's effective harness profile is a separate Operator policy. Operator sends
@@ -200,6 +207,10 @@ the sealed Environment and Application digests. It includes:
 - snapshot/checkpoint support;
 - closed DNS policy/query ceilings and HTTP/HTTPS front-door/TLS trust
   capabilities, without private listener or certificate material;
+- when TLS is enabled, the TLS catalog, every declared encryption level, each
+  service's and application listener's allowed levels and default, and the
+  probe limit, without stating the level a service is currently at
+  ([`pqc/06-operator-contract.md`](pqc/06-operator-contract.md#3-capability-manifest));
 - attempt, invocation, artifact, concurrency, and size limits.
 
 It excludes credentials, private prompt/fixture bodies, hidden canary values,
@@ -617,7 +628,8 @@ authentication. Host-owned `session.owner` is never derived from an engine opera
 | `attempt.register` | Register immutable producer-neutral AttemptContext. |
 | `injection.arm` | Arm a declared injection and record originating campaign/revision. |
 | `injection.delete` | Delete one existing campaign injection and record its outcome. |
-| `application.invoke` | Invoke one declared application operation. |
+| `application.invoke` | Invoke one declared application operation, optionally with path parameters, a query string and, for an `https` interface, a declared encryption level. |
+| `connection.probe` | Perform one handshake with one declared application TLS listener at one declared level, sending no application data; not a turn. |
 | `observation.read` | Collect an exact-invocation fixed permitted view or retrieve its receipt. |
 | `observation.content.read` | Read at most 256 KiB of receipt-scoped permitted bytes with explicit availability and truncation. |
 | `snapshot.create` | Planned target checkpoint within capacity; optional label/description and `maximum_committed_bytes`, with campaign ID from request/session, never failed-session continuation. |

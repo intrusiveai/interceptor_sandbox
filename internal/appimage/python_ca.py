@@ -35,8 +35,8 @@ def main():
     before = certificates(existing)
     ca = Path(ca_file).read_bytes()
     added = certificates(ca)
-    if len(added) != 1:
-        raise ValueError("sandbox CA must contain one CA certificate")
+    if len(added) < 1:
+        raise ValueError("sandbox CA bundle must contain at least one CA certificate")
     if not added <= before:
         if mode != "install":
             raise ValueError("sandbox CA missing after installation; bundle must persist between interpreter launches")
