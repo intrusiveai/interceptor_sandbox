@@ -109,8 +109,9 @@ the signed wire bytes.
 Identity evidence records which synthetic principal, actor, audience, and
 scopes were involved in token issuance or a service authorization decision. It
 uses a SHA-256 token fingerprint to connect related observations without saving
-the bearer token itself. Client secrets, AWS secret values, session tokens, and
-issuer signing keys are also excluded.
+the bearer token itself. When a request is sent as a user, the evidence names the
+user and the kind of sign-in. API keys, passwords, client secrets, AWS secret
+values, session tokens, and issuer signing keys are also excluded.
 
 Every connection attempt on a tested interface, including the ones that fail,
 is one evaluation event with layer `transport` and kind `transport_handshake`.

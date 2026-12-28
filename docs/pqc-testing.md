@@ -39,7 +39,7 @@ hostname to connect to.
   certificate chain per declared certificate algorithm and records it in the
   wrapper lock. A wrapper built by an earlier release is rejected with a message
   telling you to rebuild it with `interceptor app build`.
-- An Operator release that supports contract `0.6.0`. See
+- An Operator release that supports contract `0.7.0`. See
   [Local integration](local-api.md).
 
 An environment that declares no levels keeps working without Blueprint changes.

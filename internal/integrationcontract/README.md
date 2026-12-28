@@ -166,3 +166,15 @@ Blueprint fields, fixture formats, certificate generation, the toolchain and
 `interceptor run` options stay outside the contract. Operator treats unknown
 native enumeration values as incompatibilities, so it must be updated together
 with this release before adopting the new version/hash pins.
+
+Contract `0.7.0` adds the Operator interactions for sending a request as a user.
+The capabilities returned by attach and `capabilities.read` gain `identities`:
+every user that `caller_principal` accepts, with its `sign_in` kind and an
+optional description, sorted by ID and omitted when there is none. Operator
+recomputes the manifest digest from its own copy of the field order, so the
+position after `file_namespaces`, the names, the types and the omission rules are
+contract-relevant. `application.invoke` keeps its schema: `caller_principal`
+accepts each listed ID for all three kinds. Credentials, header names, usernames,
+claims and issuers are never exported, and the Blueprint fields that declare them
+stay outside the contract. Operator accepts only manifest fields it knows, so it
+must be updated together with this release.

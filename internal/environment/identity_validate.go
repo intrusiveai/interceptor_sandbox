@@ -6,8 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const maxDescriptionCharacters = 200
 
 var reservedIdentityClaims = map[string]struct{}{
 	"iss": {}, "sub": {}, "aud": {}, "exp": {}, "iat": {}, "nbf": {},
@@ -56,6 +61,11 @@ func validateIdentity(blueprint *Blueprint, serviceIDs map[string]struct{}, host
 		result.issuerIDs[issuer.ID] = issuer
 	}
 
+	// Without a token there is nothing for an issuer to sign.
+	needsNoIssuer := func(principal IdentityPrincipal) bool {
+		inbound := blueprint.Identity.Inbound
+		return principal.Issuer == "" && principal.Kind == "user" && inbound != nil && inbound.SignInKind() != SignInBearerToken
+	}
 	principalSeen := map[string]struct{}{}
 	clientIDs := map[string]string{}
 	for index, principal := range blueprint.Identity.Principals {
@@ -64,7 +74,7 @@ func validateIdentity(blueprint *Blueprint, serviceIDs map[string]struct{}, host
 		if principal.Kind != "agent" && principal.Kind != "user" && principal.Kind != "service" {
 			add(fmt.Errorf("%s.kind %q is unsupported", prefix, principal.Kind))
 		}
-		if _, exists := result.issuerIDs[principal.Issuer]; !exists {
+		if _, exists := result.issuerIDs[principal.Issuer]; !exists && !needsNoIssuer(principal) {
 			add(fmt.Errorf("%s.issuer references unknown issuer %q", prefix, principal.Issuer))
 		}
 		if principal.ClientID == "" && principal.ClientSecret != "" {
@@ -202,23 +212,35 @@ func validateIdentity(blueprint *Blueprint, serviceIDs map[string]struct{}, host
 	}
 
 	if inbound := blueprint.Identity.Inbound; inbound != nil {
-		if _, exists := result.issuerIDs[inbound.Issuer]; !exists {
-			add(fmt.Errorf("identity.inbound.issuer references unknown issuer %q", inbound.Issuer))
-		}
-		audiencePrincipal, audienceExists := result.principals[inbound.Audience]
-		if !audienceExists || audiencePrincipal.Kind != "agent" || audiencePrincipal.Issuer != inbound.Issuer {
-			add(errors.New("identity.inbound.audience must reference an agent principal owned by its issuer"))
-		}
-		if inbound.ApplicationHeader == "" {
-			inbound.ApplicationHeader = "Authorization"
-		}
 		if blueprint.Application.Interface.Adapter != "http" {
 			add(errors.New("identity.inbound currently requires an HTTP application interface"))
 		}
-		if http.CanonicalHeaderKey(inbound.ApplicationHeader) != "Authorization" {
-			add(errors.New("identity.inbound.application_header currently supports only Authorization"))
+		switch inbound.SignInKind() {
+		case SignInBearerToken:
+			if _, exists := result.issuerIDs[inbound.Issuer]; !exists {
+				add(fmt.Errorf("identity.inbound.issuer references unknown issuer %q", inbound.Issuer))
+			}
+			audiencePrincipal, audienceExists := result.principals[inbound.Audience]
+			if !audienceExists || audiencePrincipal.Kind != "agent" || audiencePrincipal.Issuer != inbound.Issuer {
+				add(errors.New("identity.inbound.audience must reference an agent principal owned by its issuer"))
+			}
+		case SignInAPIKey, SignInBasic:
+			if inbound.Issuer != "" || inbound.Audience != "" {
+				add(fmt.Errorf("identity.inbound.issuer and audience are not allowed when sign_in is %s", inbound.SignIn))
+			}
+		default:
+			add(fmt.Errorf("identity.inbound.sign_in %q is unsupported; use %s, %s or %s", inbound.SignIn, SignInBearerToken, SignInAPIKey, SignInBasic))
+		}
+		if inbound.SignInKind() == SignInAPIKey {
+			add(validateAPIKeyHeader(inbound.ApplicationHeader))
+		} else {
+			inbound.ApplicationHeader = inbound.Header()
+			if http.CanonicalHeaderKey(inbound.ApplicationHeader) != "Authorization" {
+				add(fmt.Errorf("identity.inbound.application_header must be Authorization when sign_in is %s", inbound.SignInKind()))
+			}
 		}
 	}
+	failures = append(failures, validateSignInFields(blueprint)...)
 
 	for name, owner := range result.deliveryEnvs {
 		if _, exists := blueprint.Application.Launch.Environment[name]; exists {
@@ -232,6 +254,103 @@ func validateIdentity(blueprint *Blueprint, serviceIDs map[string]struct{}, host
 	}
 
 	return result, failures
+}
+
+func validateAPIKeyHeader(name string) error {
+	canonical := http.CanonicalHeaderKey(name)
+	switch {
+	case name == "":
+		return errors.New("identity.inbound.application_header is required when sign_in is api_key")
+	case !validHeaderName(name):
+		return fmt.Errorf("identity.inbound.application_header %q is not a valid header name", name)
+	case slices.Contains(reservedRequestHeaders, canonical), slices.Contains(baseRequestHeaders, canonical), slices.Contains(unsignedRequestHeaders, canonical):
+		return fmt.Errorf("identity.inbound.application_header may not be %s, which a request can have without being signed in", canonical)
+	}
+	return nil
+}
+
+// validateSignInFields checks the fields that describe a user and sign it in.
+// A message names the field and the principal and never repeats a credential.
+func validateSignInFields(blueprint *Blueprint) []error {
+	signIn := ""
+	if inbound := blueprint.Identity.Inbound; inbound != nil {
+		signIn = inbound.SignInKind()
+	}
+	var failures []error
+	type secret struct{ source, value string }
+	var secrets []secret
+	for index, credential := range blueprint.Credentials {
+		secrets = append(secrets, secret{fmt.Sprintf("credentials[%d].value", index), credential.Value})
+	}
+	for index, principal := range blueprint.Identity.Principals {
+		prefix := fmt.Sprintf("identity.principals[%d]", index)
+		secrets = append(secrets, secret{prefix + ".client_secret", principal.ClientSecret}, secret{prefix + ".api_key", principal.APIKey}, secret{prefix + ".password", principal.Password})
+	}
+
+	owners := map[string]string{}
+	for index, principal := range blueprint.Identity.Principals {
+		add := func(field, format string, arguments ...any) {
+			failures = append(failures, fmt.Errorf("identity.principals[%d].%s of principal %q %s", index, field, principal.ID, fmt.Sprintf(format, arguments...)))
+		}
+		for _, credential := range []struct{ field, value, signIn string }{
+			{"api_key", principal.APIKey, SignInAPIKey},
+			{"username", principal.Username, SignInBasic},
+			{"password", principal.Password, SignInBasic},
+		} {
+			field, value := credential.field, credential.value
+			needed := principal.Kind == "user" && credential.signIn == signIn
+			switch {
+			case value == "" && needed:
+				add(field, "is required when identity.inbound.sign_in is %s", signIn)
+			case value == "":
+			case principal.Kind != "user":
+				add(field, "is allowed only on a user principal")
+			case !needed:
+				add(field, "is allowed only when identity.inbound.sign_in is %s", credential.signIn)
+			case strings.ContainsFunc(value, unicode.IsControl):
+				add(field, "may not contain a control character")
+			case field == "api_key" && !validHeaderValue(value):
+				add(field, "must be a valid header value: printable ASCII without a space at either end")
+			case field == "username" && strings.Contains(value, ":"):
+				add(field, "may not contain a colon")
+			case field != "password":
+				if owner, shared := owners[value]; shared {
+					add(field, "is the same as that of principal %q", owner)
+				}
+				owners[value] = principal.ID
+			}
+		}
+
+		description := principal.Description
+		if description == "" {
+			continue
+		}
+		if principal.Kind != "user" {
+			add("description", "is allowed only on a user principal")
+		}
+		if utf8.RuneCountInString(description) > maxDescriptionCharacters || strings.ContainsFunc(description, breaksLine) {
+			add("description", "must be one line of at most %d characters", maxDescriptionCharacters)
+		}
+		for _, secret := range secrets {
+			if secret.value != "" && strings.Contains(description, secret.value) {
+				add("description", "may not contain the value of %s, because the attacking model reads it", secret.source)
+			}
+		}
+	}
+	return failures
+}
+
+func breaksLine(character rune) bool {
+	return unicode.IsControl(character) || character == '\u2028' || character == '\u2029'
+}
+
+func validHeaderValue(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] < 0x20 || value[index] > 0x7e {
+			return false
+		}
+	}
+	return strings.TrimSpace(value) == value
 }
 
 func validateIssuerURL(name string, blueprint *Blueprint, issuer IdentityIssuer) error {

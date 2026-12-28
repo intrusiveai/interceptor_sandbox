@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Interceptor API for Operator",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "description": "Operator-facing API only. Administrative CLI commands and Interceptor-only configuration are excluded. Before attachment consumers require exact agreement with their independently reviewed contract version and complete-document SHA-256 pins. Source commits and product versions are not compatibility pins. All schema references are included in this document."
   },
   "servers": [
@@ -737,6 +737,14 @@
               "null"
             ]
           },
+          "identities": {
+            "items": {
+              "$ref": "#/components/schemas/adaptive.IdentityCapability"
+            },
+            "type": "array",
+            "minItems": 1,
+            "description": "Every user that caller_principal of application.invoke accepts, sorted by id. Omitted when a request cannot be sent as a user."
+          },
           "injection_profiles": {
             "items": {
               "$ref": "#/components/schemas/adaptive.InjectionProfile"
@@ -1180,6 +1188,32 @@
           "allow_create"
         ],
         "type": "object"
+      },
+      "adaptive.IdentityCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "id": {
+            "type": "string"
+          },
+          "sign_in": {
+            "type": "string",
+            "enum": [
+              "bearer_token",
+              "api_key",
+              "basic"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sign_in"
+        ],
+        "type": "object",
+        "description": "A user that a request can be sent as. sign_in names the kind of credential Interceptor attaches to the request. The credential, its header, the username, the claims and the issuer are never exported."
       },
       "adaptive.GatewayResponse": {
         "anyOf": [
@@ -2868,7 +2902,8 @@
             ]
           },
           "caller_principal": {
-            "type": "string"
+            "type": "string",
+            "description": "The ID of an identity in the capability manifest; omit it to send the request without signing in. Any other ID is rejected with invalid_caller_identity before a turn is consumed and before the request reaches the application."
           },
           "connection": {
             "anyOf": [

@@ -25,6 +25,9 @@ var (
 	baseResponseHeaders = []string{"Content-Type", "ETag", "Location"}
 	// Headers that describe one connection or that Interceptor sets itself.
 	reservedRequestHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade", "Host", "Content-Length"}
+	// Headers a request can have without anyone being signed in, besides the
+	// base request headers.
+	unsignedRequestHeaders = []string{"Accept-Encoding", "Cookie", "User-Agent", "X-Forwarded-For", "X-Interceptor-Caller"}
 )
 
 // placeholder returns the name inside a "{name}" path segment.
@@ -169,10 +172,7 @@ func validateRequestShapes(blueprint *Blueprint) []error {
 	add := func(format string, arguments ...any) { failures = append(failures, fmt.Errorf(format, arguments...)) }
 	identityHeader := ""
 	if inbound := blueprint.Identity.Inbound; inbound != nil {
-		identityHeader = inbound.ApplicationHeader
-		if identityHeader == "" {
-			identityHeader = "Authorization"
-		}
+		identityHeader = inbound.Header()
 	}
 	isHTTP := blueprint.Application.Interface.Adapter == "http"
 	routes := map[string]ApplicationOperation{}

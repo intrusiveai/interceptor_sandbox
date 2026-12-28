@@ -100,6 +100,7 @@ identity:
       token_url_environment: TOOL_TOKEN_URL
 
   inbound:
+    sign_in: bearer_token
     issuer: sandbox-identity
     audience: support-agent
     application_header: Authorization
@@ -133,11 +134,68 @@ If `scope` is omitted, the issuer returns the scopes available through matching
 active grants. `resource` is recommended when an agent has access to more than
 one service; `audience` is accepted as an equivalent MVP input.
 
+## Sending a request as a user
+
+Many access-control problems show only when two users ask for the same thing. For
+an HTTP application, a harness can send a request as Alice and then as Bob by
+naming them. It never sees a credential: Interceptor holds them and adds the
+right one to the request.
+
+`identity.inbound.sign_in` says what the application expects:
+
+| `sign_in` | What the application receives |
+| --- | --- |
+| `bearer_token` (default) | `Authorization: Bearer` and a signed token for that user |
+| `api_key` | The user's fixed key, in the header the Blueprint names |
+| `basic` | HTTP Basic, from the user's username and password |
+
+One application uses one kind. See
+[inbound caller identity](environment-blueprint.md#inbound-caller-identity) for
+the fields and an example of each kind.
+
+- A direct request names the user with `X-Interceptor-Caller`. A cooperative turn
+  uses `caller_principal`. Interceptor removes the harness-only header.
+- A request that names no user reaches the application without a credential. That
+  is a useful test, not an error. A sign-in header that a direct request brings
+  along is removed.
+- A name that is not one of the listed users is refused with
+  `invalid_caller_identity`. The application receives nothing and no turn is used.
+- The [capability manifest](operator-capabilities.md#users-a-request-can-be-sent-as)
+  lists the users by ID, with the kind of sign-in and an optional description.
+- A turn can name a user and an [encryption level](pqc-testing.md) together.
+
+Login pages and session cookies are not supported. If an application signs its
+users in only that way, its requests can be tested only without a user.
+
+### Giving the application the same credentials
+
+The application checks a credential itself, so it must know the values the
+Blueprint declares. A signed token needs only the issuer's address, because the
+application fetches the public key from it. For an API key, or a username and
+password, put the same values where the application looks them up:
+
+- in a database table that a [PostgreSQL seed](postgresql.md) fills, or in a file
+  under `filesystem.seed`;
+- in its launch environment, if it reads its keys from a variable:
+
+  ```yaml
+  application:
+    launch:
+      environment:
+        API_KEYS: synthetic-key-alice-01=alice,synthetic-key-bob-01=bob
+  ```
+
+Store a password in the form the application compares it with, such as its hash.
+A variable whose name ends in `_KEY` or contains `TOKEN`, `SECRET` or `PASSWORD`
+must also be listed in `application.launch.credential_name_exceptions`. Every
+value must be invented and used only in the Blueprint.
+
 ## Delegated user access
 
-For an HTTP application, the harness names a caller with
-`X-Interceptor-Caller`. Interceptor replaces that harness-only header with a
-synthetic bearer token in the application request:
+With `bearer_token`, the application can use the caller's token to act for that
+user. The harness names a caller with `X-Interceptor-Caller`, and Interceptor
+replaces that harness-only header with a synthetic bearer token in the
+application request:
 
 ```sh
 curl -sS -X POST "$APPLICATION_URL/api/agent/invoke" \
@@ -186,7 +244,9 @@ interceptor identity caller-token <session-id> \
 
 This command returns JSON containing the synthetic token and its public
 metadata. The issuer and audience may be omitted when the Blueprint has an
-HTTP `identity.inbound` declaration; otherwise both are required. Non-HTTP
+HTTP `identity.inbound` declaration; otherwise both are required. The command
+fails when `sign_in` is `api_key` or `basic`, because that application uses no
+tokens. Non-HTTP
 adapters do not automatically decide where a caller token belongs in a command,
 prompt, or function argument; that placement remains part of the declared
 application interface.
@@ -323,8 +383,12 @@ immutable grant/delegation identifiers are rejected before the journal commit.
 
 Interceptor records token issuance, caller attachment, token exchange failure,
 and service authorization allow/deny decisions. Events include subjects,
-actors, audiences, scopes, and a SHA-256 token fingerprint. Raw bearer tokens,
-client secrets, AWS secrets, and signing private keys are not recorded.
+actors, audiences, scopes, and a SHA-256 token fingerprint. A caller attachment
+names the user and the `sign_in` kind, and the audience of a token. Raw bearer
+tokens, API keys, usernames, passwords, client secrets, AWS secrets, and signing
+private keys are not recorded with these events. A credential that the
+application itself returns in a reply is recorded like the rest of the reply:
+that is a finding.
 
 The state journal saves changes to grants, delegations, and issuer fault
 settings. A snapshot records the corresponding journal position, so restore
@@ -340,8 +404,9 @@ previously exposed bearer token.
 - Synthetic identities cannot authenticate to real external services, by
   design.
 - Only client credentials and same-issuer user token exchange are implemented.
-- Automatic caller-token attachment currently applies to HTTP application
-  interfaces.
+- A request can be sent as a user only to an HTTP application interface.
+- Login pages and session cookies are not supported, and one application uses
+  one kind of sign-in.
 - Service authorization uses one scope policy for the entire service.
 - Fixed cloud metadata IPs, Google STS, Azure token endpoints, AWS STS and
   AgentCore-specific APIs are not emulated.
