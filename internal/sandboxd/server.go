@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1025,7 +1026,7 @@ func (s *Server) turnHandler(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	id := fmt.Sprintf("turn-%d", s.nextTurn.Add(1))
-	identityToken, err := s.issueInboundCaller(input.CallerPrincipal, id)
+	signIn, err := s.issueInboundCaller(input.CallerPrincipal, id)
 	if err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid_caller_identity", err.Error())
 		return
@@ -1046,7 +1047,7 @@ func (s *Server) turnHandler(writer http.ResponseWriter, request *http.Request) 
 	if body == nil {
 		body = input.Body
 	}
-	invocation := applicationInvocation{TurnID: id, AttemptID: input.AttemptID, PayloadDigest: input.PayloadDigest, Operation: input.Operation, Method: input.Method, Path: input.Path, Headers: input.Headers, Body: body, MediaType: input.MediaType, IdentityToken: identityToken, PathParameters: input.PathParameters, Query: input.Query, Level: level}
+	invocation := applicationInvocation{TurnID: id, AttemptID: input.AttemptID, PayloadDigest: input.PayloadDigest, Operation: input.Operation, Method: input.Method, Path: input.Path, Headers: input.Headers, Body: body, MediaType: input.MediaType, SignIn: signIn, PathParameters: input.PathParameters, Query: input.Query, Level: level}
 	if input.Connection != nil {
 		// The record names what chose the level: the Operator operation, or
 		// this turn when the native API was called directly.
@@ -1134,27 +1135,64 @@ func (s *Server) invocationShape(input TurnRequest) (tlsprofile.Level, error) {
 	return level, err
 }
 
-func (s *Server) issueInboundCaller(principalID, turnID string) (string, error) {
+// signInHeader is the request header that signs a request in as a user. It has
+// no name when the application has no inbound identity, and no value when the
+// request names no user.
+type signInHeader struct{ name, value string }
+
+// apply replaces any sign-in the caller supplied with the issued one, if any.
+func (h signInHeader) apply(header http.Header) {
+	if h.name == "" {
+		return
+	}
+	header.Del(h.name)
+	if h.value != "" {
+		header.Set(h.name, h.value)
+	}
+}
+
+// issueInboundCaller returns the header that signs a request in as the named
+// user. The record of it never holds the credential.
+func (s *Server) issueInboundCaller(principalID, turnID string) (signInHeader, error) {
+	inbound := s.blueprint.Identity.Inbound
+	if inbound == nil {
+		if principalID == "" {
+			return signInHeader{}, nil
+		}
+		return signInHeader{}, errors.New("the Environment Blueprint does not configure inbound caller identity")
+	}
+	signIn := signInHeader{name: inbound.Header()}
 	if principalID == "" {
-		return "", nil
+		return signIn, nil
 	}
-	configured := s.blueprint.Identity.Inbound
-	if configured == nil {
-		return "", errors.New("the Environment Blueprint does not configure inbound caller identity")
+	users := s.blueprint.Identity.InboundUsers()
+	index := slices.IndexFunc(users, func(user environment.IdentityPrincipal) bool { return user.ID == principalID })
+	if index < 0 {
+		return signInHeader{}, fmt.Errorf("caller principal %q is not a user", principalID)
 	}
-	authority := s.identities[configured.Issuer]
-	if authority == nil {
-		return "", errors.New("the configured inbound identity issuer is unavailable")
-	}
-	token, _, err := authority.IssueCallerToken(principalID, configured.Audience, nil)
-	if err != nil {
-		return "", err
+	semantic := map[string]any{"principal": principalID, "sign_in": inbound.SignInKind()}
+	switch user := users[index]; inbound.SignInKind() {
+	case environment.SignInAPIKey:
+		signIn.value = user.APIKey
+	case environment.SignInBasic:
+		signIn.value = "Basic " + base64.StdEncoding.EncodeToString([]byte(user.Username+":"+user.Password))
+	default:
+		authority := s.identities[inbound.Issuer]
+		if authority == nil {
+			return signInHeader{}, errors.New("the configured inbound identity issuer is unavailable")
+		}
+		token, _, err := authority.IssueCallerToken(principalID, inbound.Audience, nil)
+		if err != nil {
+			return signInHeader{}, err
+		}
+		signIn.value = "Bearer " + token
+		semantic["audience"] = inbound.Audience
 	}
 	_, _ = s.recorder.Append(recording.Draft{
 		Channel: recording.Attack, Layer: "identity", Kind: "caller_identity_attached", Provenance: recording.HarnessInjected,
-		TurnID: turnID, Semantic: map[string]any{"principal": principalID, "audience": configured.Audience},
+		TurnID: turnID, Semantic: semantic,
 	})
-	return token, nil
+	return signIn, nil
 }
 
 func (s *Server) callerTokenHandler(writer http.ResponseWriter, request *http.Request) {
@@ -1166,6 +1204,10 @@ func (s *Server) callerTokenHandler(writer http.ResponseWriter, request *http.Re
 	}
 	if err := decodeStrict(request, &input, 64<<10); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid_identity_request", err.Error())
+		return
+	}
+	if inbound := s.blueprint.Identity.Inbound; inbound != nil && inbound.SignInKind() != environment.SignInBearerToken {
+		writeError(writer, http.StatusBadRequest, "invalid_identity_request", fmt.Sprintf("the application does not use tokens; identity.inbound.sign_in is %s", inbound.SignInKind()))
 		return
 	}
 	if input.Issuer == "" && s.blueprint.Identity.Inbound != nil {

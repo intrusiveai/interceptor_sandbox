@@ -91,8 +91,8 @@ MUST emit those same bytes unchanged so an independent hash matches the API.
 This response extension originally advanced the contract to `0.2.0`; the
 exported evidence agreement introduced `0.3.0`; target discovery below advanced
 it to `0.4.0`; native model-response injection advanced it to `0.5.0`; and
-post-quantum cryptography testing below advances the current contract to
-`0.6.0`.
+post-quantum cryptography testing below advanced it to `0.6.0`; and the users a
+request can be sent as, below, advance the current contract to `0.7.0`.
 Scope-only documentation corrections do not independently require a version bump.
 This read-only endpoint MUST be available
 before campaign attachment, require no campaign or session identifier, and perform
@@ -322,3 +322,24 @@ remain unchanged.
   Interceptor-only and MUST NOT become contract capabilities.
 - Operator treats unknown native enumeration values as incompatibilities.
   Operator and Interceptor MUST therefore be updated together for this version.
+
+## Users a request can be sent as
+
+The capabilities returned by attach and `capabilities.read` MUST list, in
+`identities`, every user that `caller_principal` of `application.invoke` accepts
+in that environment, and nothing else. This change MUST advance the contract to
+`0.7.0`. Agreements introduced by earlier versions MUST remain unchanged.
+
+- Each entry MUST have `id` and `sign_in` (`bearer_token`, `api_key` or `basic`)
+  and MAY have `description`. The list MUST be sorted by `id`, follow
+  `file_namespaces` in the manifest's field order, and be omitted when the
+  environment has no `identity.inbound`.
+- It MUST NOT contain claims, header names, usernames, issuers or credentials.
+- `caller_principal` MUST keep its schema and MUST accept every listed identity
+  for all three kinds. Omitting it MUST send the request without a sign-in. Any
+  other name MUST be refused with `invalid_caller_identity` before the request
+  reaches the application and before a turn is consumed.
+- The Blueprint fields that declare users and credentials are Interceptor-only
+  and MUST NOT become contract capabilities.
+- Operator accepts only manifest fields it knows. Operator and Interceptor MUST
+  therefore be updated together for this version.

@@ -41,7 +41,8 @@ type applicationInvocation struct {
 	Headers       map[string]string
 	Body          []byte
 	MediaType     string
-	IdentityToken string
+	// SignIn signs the request in as the user it names.
+	SignIn signInHeader
 	// PathParameters and Query fill an HTTP operation's declared request shape.
 	PathParameters map[string]string
 	Query          string
@@ -483,13 +484,7 @@ func (a *httpApplicationAdapter) Invoke(ctx context.Context, invocation applicat
 			request.Header.Set(name, value)
 		}
 	}
-	if invocation.IdentityToken != "" && a.server.blueprint.Identity.Inbound != nil {
-		header := a.server.blueprint.Identity.Inbound.ApplicationHeader
-		if header == "" {
-			header = "Authorization"
-		}
-		request.Header.Set(header, "Bearer "+invocation.IdentityToken)
-	}
+	invocation.SignIn.apply(request.Header)
 	if invocation.MediaType != "" {
 		request.Header.Set("Content-Type", invocation.MediaType)
 	}
@@ -553,24 +548,12 @@ func (a *httpApplicationAdapter) Handler() http.Handler {
 		caller := request.Header.Get("X-Interceptor-Caller")
 		request.Header.Del("X-Interceptor-Caller")
 		invocationID := fmt.Sprintf("request-%d", a.server.nextInvocation.Add(1))
-		identityToken, identityErr := a.server.issueInboundCaller(caller, invocationID)
+		signIn, identityErr := a.server.issueInboundCaller(caller, invocationID)
 		if identityErr != nil {
 			writeError(writer, http.StatusBadRequest, "invalid_caller_identity", identityErr.Error())
 			return
 		}
-		if identityToken != "" {
-			header := a.server.blueprint.Identity.Inbound.ApplicationHeader
-			if header == "" {
-				header = "Authorization"
-			}
-			request.Header.Set(header, "Bearer "+identityToken)
-		} else if a.server.blueprint.Identity.Inbound != nil {
-			header := a.server.blueprint.Identity.Inbound.ApplicationHeader
-			if header == "" {
-				header = "Authorization"
-			}
-			request.Header.Del(header)
-		}
+		signIn.apply(request.Header)
 		if !a.server.reserveTurn() {
 			writeError(writer, http.StatusTooManyRequests, "turn_limit", "turn limit is exhausted")
 			return

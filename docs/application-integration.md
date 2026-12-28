@@ -159,13 +159,14 @@ rotating projected JWT file, or the AWS SDK's standard
 services validate the resulting short-lived synthetic token and the current
 Blueprint grant.
 
-For delegated access, an HTTP test request can carry
-`X-Interceptor-Caller: <declared-user>`. Interceptor removes that harness-only
-value and passes a signed user bearer token to the application. The agent can
-exchange it with its own client identity for a downstream token that preserves
-both the user and acting agent. Non-HTTP interfaces can request a caller token
-from the control API or CLI and place it in the application's declared input
-format. See [Synthetic identity and delegated access](identity.md).
+An HTTP test request can carry `X-Interceptor-Caller: <declared-user>`.
+Interceptor removes that harness-only value and signs the request in as that
+user, with a signed bearer token, an API key or HTTP Basic, according to the
+Blueprint. For delegated access, the agent can exchange a bearer token with its
+own client identity for a downstream token that preserves both the user and
+acting agent. Non-HTTP interfaces can request a caller token from the control
+API or CLI and place it in the application's declared input format. See
+[Synthetic identity and delegated access](identity.md).
 
 ## Snapshot integration
 

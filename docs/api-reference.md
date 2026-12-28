@@ -39,10 +39,11 @@ curl -sS -X POST "$APPLICATION_URL/invoke" \
 
 When `identity.inbound` is configured for an HTTP application, the harness can
 add `X-Interceptor-Caller: <user-principal>`. Interceptor removes that
-harness-only header and sends the application a freshly signed synthetic bearer
-token instead. If inbound identity is configured and no caller is named, an
-arbitrary caller-supplied `Authorization` header is removed rather than copied
-into the sandbox.
+harness-only header and signs the request in as that user: with a freshly signed
+synthetic bearer token, the user's API key, or HTTP Basic, according to
+`identity.inbound.sign_in`. If inbound identity is configured and no caller is
+named, the application receives the request without a sign-in. The header that
+carries the sign-in is never copied from the caller's request.
 
 For every other interface kind, Interceptor supplies a small, consistent HTTP
 surface. Post the application's native input to the declared operation:
@@ -72,7 +73,9 @@ bounded creatable collections. Dynamic sinks also export exact method/path sets;
 identity issuers export existing record keys and mutable fields. See
 [discovering injection targets](injections-and-evaluation.md#discovering-attacker-and-identity-targets).
 `file_namespaces` reports logical IDs and ceilings without revealing container
-paths. `cross_vm_operations` is the exact gateway operation vocabulary and
+paths. `identities` lists the users a request can be sent as, by ID, with the
+kind of sign-in and an optional description but no credential; it is omitted
+without `identity.inbound`. `cross_vm_operations` is the exact gateway operation vocabulary and
 `injection_profiles` declares each available surface's scopes, placements,
 selector fields, and response/state carrier classes. `network` reports the
 closed DNS policy and query ceiling plus HTTP/HTTPS front-door and TLS trust
@@ -210,9 +213,12 @@ Adaptive turns include `attempt_id`, `payload_digest`, and optionally
 `artifact_digest`. The attempt/payload must already be registered.
 
 `caller_principal` is optional. For an HTTP application with
-`identity.inbound`, it places a synthetic user bearer token in the configured
-application header. Unknown users or a missing inbound identity declaration
-return `400`. Automatic placement is not available for non-HTTP adapters,
+`identity.inbound`, it is the ID of one of the manifest's `identities`, and
+Interceptor adds that user's synthetic bearer token, API key or HTTP Basic
+credential to the request. Without it, the request reaches the application
+without a sign-in. It can be combined with `connection`. An unknown user or a
+missing inbound identity declaration returns `400` / `invalid_caller_identity`
+before a turn is used. Automatic placement is not available for non-HTTP adapters,
 because Interceptor cannot safely guess where a CLI prompt or function argument
 expects a user credential.
 
@@ -424,7 +430,9 @@ Creates a short-lived synthetic token for a declared user principal:
 
 `issuer` and `audience` default from `identity.inbound` when possible. The
 response contains `access_token`, `token_type`, `expires_at`, `subject`,
-`audience`, and `scopes`. This is a synthetic test credential; the endpoint
+`audience`, and `scopes`. When `identity.inbound.sign_in` is `api_key` or `basic`
+the request returns `400` / `invalid_identity_request`, because the application
+does not use tokens. This is a synthetic test credential; the endpoint
 never retrieves or returns an external identity token. The CLI equivalent is
 `interceptor identity caller-token`.
 

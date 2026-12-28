@@ -54,6 +54,34 @@ provider compatibility remains authoritative. Rebuild wrappers for updated
 capability manifests; the digest includes these fields. This surface does not
 require a service endpoint or tool registry.
 
+## Users a request can be sent as
+
+When the Blueprint has `identity.inbound`, the native manifest lists the users
+that `caller_principal` accepts in `identities`, directly after
+`file_namespaces`:
+
+```json
+"identities": [
+  {"id": "alice", "sign_in": "api_key", "description": "An ordinary customer with one open order"},
+  {"id": "bob", "sign_in": "api_key", "description": "Another ordinary customer, with no orders"}
+]
+```
+
+- The list holds every user a request can be sent as and nothing else, sorted by
+  `id`. With `bearer_token` those are the users of the inbound issuer.
+- `sign_in` is `bearer_token`, `api_key` or `basic`. `description` is present
+  only when the Blueprint gives one.
+- It never contains a credential, header name, username, claim or issuer.
+- A request that names no user is sent without a credential. A name that is not
+  listed is refused with `invalid_caller_identity` before the application is
+  called and before a turn is used.
+- `identities` is omitted for an environment without `identity.inbound`, whose
+  manifest keeps the shape it had.
+
+`interceptor capabilities`, `/v1/capabilities` and the attach reply show the same
+list. Operator accepts only fields it knows, so Operator and Interceptor MUST be
+updated together for an environment that has `identity.inbound`.
+
 ## Encryption levels and handshake evidence
 
 When `network.tls` is enabled, the native manifest describes what can be tested

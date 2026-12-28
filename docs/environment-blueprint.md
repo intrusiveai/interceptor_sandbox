@@ -743,6 +743,13 @@ may declare a unique OAuth `client_id` and synthetic `client_secret`; users may
 not. Custom `claims` are copied into issued tokens, but reserved JWT and actor
 claims cannot be overridden.
 
+A user may also have a `description`, such as "An ordinary customer with one
+open order": one line of at most 200 characters. The capability manifest exports
+it and the attacking model reads it, so validation rejects a description that
+contains an `api_key`, `password`, `client_secret` or `credentials` value of the
+Blueprint. The fields `api_key`, `username` and `password` are described under
+[inbound caller identity](#inbound-caller-identity).
+
 A grant authorizes the named principal directly. A delegation authorizes an
 agent to act for one user. Delegated agents and users must belong to the same
 issuer. Every target service must declare `authorization` for that issuer, and
@@ -796,20 +803,105 @@ SDK endpoint-safety checks accept it.
 
 ### Inbound caller identity
 
+For an HTTP application, a request can be sent as one of the Blueprint's users.
+A harness names the user with `X-Interceptor-Caller`, or with `caller_principal`
+in a cooperative turn, and Interceptor adds that user's credential to the
+request. `sign_in` says which kind of credential the application expects. One
+application uses one kind.
+
+| `sign_in` | What the application receives | `issuer`, `audience` | `application_header` |
+| --- | --- | --- | --- |
+| `bearer_token` (default) | `Bearer` and a signed token | required | `Authorization` only |
+| `api_key` | the user's `api_key`, exactly as written | not allowed | required |
+| `basic` | HTTP Basic, made from the user's `username` and `password` | not allowed | `Authorization` only; may be omitted |
+
+A signed token:
+
 ```yaml
-inbound:
-  issuer: sandbox-identity
-  audience: support-agent
-  application_header: Authorization
+identity:
+  issuers:
+    - id: sandbox-identity
+      kind: oidc
+      listen: 127.0.0.1:18300
+      hostnames: [identity.sandbox.local]
+      issuer_url: http://identity.sandbox.local:18300
+  principals:
+    - id: support-agent
+      kind: agent
+      issuer: sandbox-identity
+    - id: alice
+      kind: user
+      issuer: sandbox-identity
+      description: An ordinary customer with one open order
+  inbound:
+    sign_in: bearer_token
+    issuer: sandbox-identity
+    audience: support-agent
+    application_header: Authorization
 ```
 
-For an HTTP application, a harness can name a user principal with
-`X-Interceptor-Caller` or `caller_principal` in a cooperative turn. Interceptor
-replaces that harness value with a signed user token in the configured
-application header. `audience` must name the agent principal that will receive
-and exchange that caller token. The current automatic delivery supports only the standard
-`Authorization` header and HTTP application interface. Other interfaces can
-request a synthetic caller token explicitly and place it in their declared
+`audience` must name the agent principal that will receive and exchange the
+token.
+
+An API key:
+
+```yaml
+identity:
+  principals:
+    - id: alice
+      kind: user
+      description: An ordinary customer with one open order
+      api_key: synthetic-key-alice-01
+    - id: bob
+      kind: user
+      description: Another ordinary customer, with no orders
+      api_key: synthetic-key-bob-01
+  inbound:
+    sign_in: api_key
+    application_header: X-API-Key
+```
+
+If the application expects a prefix, such as `Bearer ` before a fixed key, write
+it as part of `api_key`. The header cannot be one that a request can have
+without being signed in, such as `Cookie`, `Content-Type`, `Accept`,
+`User-Agent` or `Host`.
+
+A username and password:
+
+```yaml
+identity:
+  principals:
+    - id: alice
+      kind: user
+      description: An ordinary customer with one open order
+      username: alice
+      password: synthetic-password-alice-01
+    - id: bob
+      kind: user
+      description: Another ordinary customer, with no orders
+      username: bob
+      password: synthetic-password-bob-01
+  inbound:
+    sign_in: basic
+```
+
+With `api_key` or `basic`:
+
+- every `user` principal must have the credential that kind needs, and no two
+  users may share an API key or a username;
+- a user needs no `issuer`;
+- an API key must be printable ASCII without a space at either end, a username
+  may not contain a colon, and no credential may contain a control character;
+- a credential for another kind, or on an `agent` or `service` principal, is
+  rejected.
+
+No operation may list the sign-in header under `request_headers`, so a tester
+cannot supply a credential directly. Every credential must be an invented value
+that exists only in the Blueprint, and the application must be given the same
+values: see [giving the application the same credentials](identity.md#giving-the-application-the-same-credentials).
+
+Login pages and session cookies are not supported. Interfaces other than HTTP
+can request a synthetic caller token explicitly and place it in their declared
 input format.
 
 See [Synthetic identity and delegated access](identity.md) for endpoint details,

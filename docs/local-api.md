@@ -61,7 +61,7 @@ Before attaching a campaign, an integration calls `POST /v1/contract-version`
 with `{}` on the same Interceptor API instance it will use for execution:
 
 ```json
-{"status":200,"body":{"interceptor_contract_version":"0.6.0","interceptor_contract_sha256":"<64 lowercase hexadecimal digits>"},"session_revision":0}
+{"status":200,"body":{"interceptor_contract_version":"0.7.0","interceptor_contract_sha256":"<64 lowercase hexadecimal digits>"},"session_revision":0}
 ```
 
 This endpoint returns the service's embedded API contract version and SHA-256. It
@@ -226,6 +226,28 @@ idempotency, operation record, deadline and revision rules as
 incompatibilities, so it cannot run against this release unchanged: **Operator
 and Interceptor must be updated together**, wrappers must be rebuilt, and saved
 capability exports must be re-exported.
+
+## Sending a request as a user
+
+Contract `0.7.0` lets Operator see which users a request can be sent as, and name
+one of them.
+
+| Interaction | Change |
+| --- | --- |
+| `capabilities.read` and attach | New `identities` list: each user's `id`, its `sign_in` kind (`bearer_token`, `api_key` or `basic`) and an optional `description`. Omitted when the environment has no `identity.inbound`. |
+| `application.invoke` | The field `caller_principal` does not change. It accepts every listed `id`, for all three kinds. |
+
+- Interceptor holds the credentials and adds them to the request. No capability,
+  result, observation or error of Interceptor's own contains one. An application
+  that returns a credential in its reply is a finding.
+- Omitting `caller_principal` sends the request without signing in.
+- Any other name returns `400` / `invalid_caller_identity` before the application
+  is called and before a turn is used.
+- `caller_principal` and `connection` can be used in the same request.
+
+Operator accepts only manifest fields it knows, so **Operator and Interceptor must
+be updated together**. See
+[the capability projection](operator-capabilities.md#users-a-request-can-be-sent-as).
 
 ## Campaign access and attribution
 
@@ -538,7 +560,7 @@ together for snapshot description/campaign metadata support. New host list/inspe
 routes read retained checkpoint files; no separate gateway deployment is required. Existing historical request fingerprints remain
 readable audit data; there is no live-session adoption or in-place upgrade.
 
-This release is built with Go 1.27.3 and embeds contract `0.6.0`. An integration
+This release is built with Go 1.27.3 and embeds contract `0.7.0`. An integration
 pinned to an earlier contract version or document hash reports a mismatch and
 stops before attachment. Update Operator's version and hash pins, and its
 handling of the new capability fields, together with this release. Wrappers

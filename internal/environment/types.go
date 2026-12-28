@@ -332,10 +332,17 @@ type IdentityIssuer struct {
 type IdentityPrincipal struct {
 	ID           string         `yaml:"id" json:"id"`
 	Kind         string         `yaml:"kind" json:"kind"`
-	Issuer       string         `yaml:"issuer" json:"issuer"`
+	Issuer       string         `yaml:"issuer,omitempty" json:"issuer,omitempty"`
 	ClientID     string         `yaml:"client_id,omitempty" json:"client_id,omitempty"`
 	ClientSecret string         `yaml:"client_secret,omitempty" json:"client_secret,omitempty"`
 	Claims       map[string]any `yaml:"claims,omitempty" json:"claims,omitempty"`
+	// Description says who a user is. The capability manifest exports it.
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// APIKey, or Username and Password, sign a user in when
+	// identity.inbound.sign_in is api_key or basic.
+	APIKey   string `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	Username string `yaml:"username,omitempty" json:"username,omitempty"`
+	Password string `yaml:"password,omitempty" json:"password,omitempty"`
 }
 
 type IdentityGrant struct {
@@ -368,10 +375,51 @@ type IdentityDelivery struct {
 	AuthorizationTokenEnvironment string `yaml:"authorization_token_environment,omitempty" json:"authorization_token_environment,omitempty"`
 }
 
+// Kinds of sign-in an application can expect from its users.
+const (
+	SignInBearerToken = "bearer_token"
+	SignInAPIKey      = "api_key"
+	SignInBasic       = "basic"
+)
+
+// InboundIdentity describes how a request to the application is signed in as a
+// user. An empty SignIn means bearer_token.
 type InboundIdentity struct {
-	Issuer            string `yaml:"issuer" json:"issuer"`
-	Audience          string `yaml:"audience" json:"audience"`
+	SignIn            string `yaml:"sign_in,omitempty" json:"sign_in,omitempty"`
+	Issuer            string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
+	Audience          string `yaml:"audience,omitempty" json:"audience,omitempty"`
 	ApplicationHeader string `yaml:"application_header,omitempty" json:"application_header,omitempty"`
+}
+
+// SignInKind returns the declared kind of sign-in, or the default.
+func (i InboundIdentity) SignInKind() string {
+	if i.SignIn == "" {
+		return SignInBearerToken
+	}
+	return i.SignIn
+}
+
+// Header returns the request header that carries the sign-in.
+func (i InboundIdentity) Header() string {
+	if i.ApplicationHeader == "" {
+		return "Authorization"
+	}
+	return i.ApplicationHeader
+}
+
+// InboundUsers returns the users a request can be sent as.
+func (i Identity) InboundUsers() []IdentityPrincipal {
+	if i.Inbound == nil {
+		return nil
+	}
+	var users []IdentityPrincipal
+	for _, principal := range i.Principals {
+		if principal.Kind != "user" || i.Inbound.SignInKind() == SignInBearerToken && principal.Issuer != i.Inbound.Issuer {
+			continue
+		}
+		users = append(users, principal)
+	}
+	return users
 }
 
 type ServiceAuthorization struct {

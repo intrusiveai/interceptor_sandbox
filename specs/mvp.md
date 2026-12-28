@@ -1121,7 +1121,8 @@ Environment Instance. It contains:
   atomically refreshed projected JWT, or an AWS SDK container-credentials
   endpoint; and
 - an optional HTTP inbound-caller declaration that maps a harness-selected user
-  to a synthetic bearer token for the application.
+  to a synthetic bearer token, API key or HTTP Basic credential for the
+  application.
 
 An issuer MUST generate a new RSA signing key per session, publish OAuth/OIDC
 discovery plus JWKS, and support the OAuth client-credentials grant and RFC 8693
@@ -1139,11 +1140,18 @@ Authorization is service-wide in the MVP; route- and tool-specific policies are
 deferred.
 
 For an HTTP application, `identity.inbound` permits the harness-only
-`X-Interceptor-Caller` header and cooperative `caller_principal` turn field.
-Its audience MUST name an agent principal owned by the declared issuer. The
-supervisor MUST validate that the caller is a user owned by that issuer, remove
-the harness-only header, and place only the resulting synthetic bearer token in
-the configured application header. Token exchange MUST reject a caller token
+`X-Interceptor-Caller` header and cooperative `caller_principal` turn field. Its
+`sign_in` MUST be `bearer_token` (the default), `api_key` or `basic`, and applies
+to the whole application. The supervisor MUST validate that the caller is a
+declared user, remove the harness-only header, and place only that user's
+synthetic credential in the application's sign-in header. A request that names no
+user MUST reach the application without that header, and an operation MUST NOT be
+able to forward it. Login pages and session cookies are outside the MVP.
+
+With `bearer_token`, the inbound audience MUST name an agent principal owned by
+the declared issuer, and the caller MUST be a user owned by that issuer. With
+`api_key` or `basic`, every user MUST have its own credential of that kind and
+needs no issuer. Token exchange MUST reject a caller token
 whose audience does not name the authenticating agent. Non-HTTP adapters MAY
 use the explicit caller-token control operation, but token placement in argv,
 prompt, or function input remains part of their declared interface.
@@ -1153,8 +1161,8 @@ delegations, and issuer fault settings MUST be addressable by fidelity
 `environment_state` injections, written ahead of live mutation, exposed to the
 evaluation channel, and replayed on restore. Evidence MUST record principal,
 actor, audience, scope, decision, and a one-way token fingerprint where
-applicable. It MUST NOT record raw bearer tokens, client secrets, AWS secret
-values, session tokens, or private signing keys.
+applicable. It MUST NOT record raw bearer tokens, users' API keys or passwords,
+client secrets, AWS secret values, session tokens, or private signing keys.
 
 Access tokens, projected token files, AWS session credentials, and issuer
 signing keys are transient. They MUST NOT enter a snapshot or export. Restore

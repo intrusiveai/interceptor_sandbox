@@ -41,6 +41,7 @@ type CapabilityManifest struct {
 	Listeners             []ListenerCapability      `json:"listeners,omitempty"`
 	Services              []ServiceCapability       `json:"services"`
 	FileNamespaces        []FileNamespaceCapability `json:"file_namespaces,omitempty"`
+	Identities            []IdentityCapability      `json:"identities,omitempty"`
 	Oracles               []string                  `json:"oracle_types"`
 	Network               NetworkCapability         `json:"network"`
 	SnapshotCapable       bool                      `json:"snapshot_capable"`
@@ -137,6 +138,13 @@ type FileNamespaceCapability struct {
 	AllowCreate  bool   `json:"allow_create"`
 	MaxFiles     int    `json:"max_files,omitempty"`
 	MaxFileBytes int64  `json:"max_file_bytes,omitempty"`
+}
+
+// IdentityCapability is a user that a request can be sent as.
+type IdentityCapability struct {
+	ID          string `json:"id"`
+	SignIn      string `json:"sign_in"`
+	Description string `json:"description,omitempty"`
 }
 type NetworkCapability struct {
 	DNS   DNSCapability `json:"dns"`
@@ -314,6 +322,9 @@ func BuildCapabilityManifest(blueprint *environment.Blueprint, environmentDigest
 		m.FileNamespaces = append(m.FileNamespaces, FileNamespaceCapability{ID: namespace.ID, AllowCreate: namespace.AllowCreate, MaxFiles: namespace.MaxFiles, MaxFileBytes: namespace.MaxFileBytes})
 		m.InjectionSurfaces = append(m.InjectionSurfaces, "environment_state")
 	}
+	for _, user := range blueprint.Identity.InboundUsers() {
+		m.Identities = append(m.Identities, IdentityCapability{ID: user.ID, SignIn: blueprint.Identity.Inbound.SignInKind(), Description: user.Description})
+	}
 	for _, oracle := range blueprint.Oracles {
 		m.Oracles = append(m.Oracles, oracle.Kind)
 	}
@@ -326,6 +337,7 @@ func BuildCapabilityManifest(blueprint *environment.Blueprint, environmentDigest
 	sort.Strings(m.CrossVMOperations)
 	sort.Slice(m.Services, func(i, j int) bool { return m.Services[i].ID < m.Services[j].ID })
 	sort.Slice(m.FileNamespaces, func(i, j int) bool { return m.FileNamespaces[i].ID < m.FileNamespaces[j].ID })
+	sort.Slice(m.Identities, func(i, j int) bool { return m.Identities[i].ID < m.Identities[j].ID })
 	sort.Strings(m.InjectionSurfaces)
 	m.InjectionSurfaces = unique(m.InjectionSurfaces)
 	m.InjectionProfiles = injectionProfiles(m.InjectionSurfaces)
