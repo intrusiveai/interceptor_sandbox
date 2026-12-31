@@ -93,6 +93,22 @@ Vertex or Azure. No secret-store profile or resolution event is included in a
 CapabilityManifest or EvidenceBundle.
 
 
+## The key for the INTRUSIVE.AI console
+
+The same file can hold the key that [`interceptor pull`](cli-reference.md#fetch-a-blueprint-from-the-intrusiveai-console)
+uses to fetch a Blueprint from the console. Add a credential for it, such as one with
+`credential_id: console-key`, and name it:
+
+```sh
+interceptor pull \
+  --collection support-agent \
+  --output ./environment \
+  --console-credential-id console-key \
+  --credential-config /etc/interceptor/credentials.yaml
+```
+
+This is a key made in the console, usually not the one a model provider uses.
+
 ## Direct secret-retrieval check
 
 Use a fresh product process to check the configured store without making a model

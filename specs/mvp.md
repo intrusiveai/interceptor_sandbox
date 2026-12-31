@@ -872,7 +872,8 @@ are not attack-content allowlists.
 Seed entries copy reviewed Blueprint assets into either read-only Environment
 Instance paths or declared mutable application paths when the session is
 materialized. The seal operation hashes every file, directory, symlink target,
-and mode that affects behavior.
+and mode that affects behavior. A symlink's own mode affects nothing and differs
+between systems, so it is always recorded as `0777`.
 
 Rules:
 
@@ -2254,6 +2255,27 @@ interceptor environment inspect <directory>
 An optional future authoring command may invoke an LLM, but its output is only a
 candidate Environment Blueprint and must pass the same validation and sealing
 flow.
+
+```text
+interceptor pull --collection <name> [--version <n>] --output <directory>
+  [--console-url <url>]
+  [--console-api-key-env <variable> | --console-credential-id <id> --credential-config <file>]
+```
+
+`pull` fetches an Environment Blueprint from the INTRUSIVE.AI console. It MUST:
+
+- take the key from a host credential or an environment variable, never from the
+  command line, send it only to `--console-url` (an `https` origin), and follow no
+  redirect;
+- keep the key out of its output, logs, evidence, containers and the Blueprint;
+- restore the bytes, links and modes of the archive exactly, whatever the umask, so
+  that `environment_digest` is the one it had when it was pushed;
+- refuse paths and links that leave the folder, entries other than files, folders
+  and links, and archives over its size and file limits;
+- check the result against the console's fingerprint before moving it to a new or
+  empty output that only its owner can open, and leave nothing behind on failure.
+
+It is an Interceptor-only command and not part of the Interceptor/Operator contract.
 
 ### 16.2 Application commands
 
