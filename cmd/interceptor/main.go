@@ -92,6 +92,8 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 		return environmentCommand(arguments[1:], stdout)
 	case "credentials":
 		return credentialsCheckCommand(arguments[1:], stdout, resolveStoredCredential)
+	case "pull":
+		return pullCommand(arguments[1:], stdout, resolveStoredCredential, nil)
 	case "app":
 		return appCommand(arguments[1:], stdout)
 	case "run":
@@ -1380,6 +1382,7 @@ func usage(writer io.Writer) {
 
 Commands:
   environment init|validate|seal|inspect
+  pull --collection <name> [--version <n>] --output <directory> [console options]
   credentials check --live --credential-config FILE --credential-id ID --probe-id ID --output FILE
   app build|verify
   run --environment <directory> --model-provider <type> --allow-model <model> [provider options]

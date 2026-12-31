@@ -1113,69 +1113,90 @@ func collectAssets(root string, sources []string) ([]Asset, error) {
 			failures = append(failures, fmt.Errorf("asset source %q: %w", source, err))
 			continue
 		}
-		err := filepath.WalkDir(full, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			relative, err := filepath.Rel(root, path)
-			if err != nil || strings.HasPrefix(relative, "..") {
-				return fmt.Errorf("asset %s escapes Blueprint directory", path)
-			}
-			relative = filepath.ToSlash(relative)
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			mode := info.Mode()
-			asset := Asset{Path: relative, Mode: uint32(mode.Perm())}
-			switch {
-			case mode.IsRegular():
-				if hardLinked(info) {
-					return fmt.Errorf("asset %s is hard-linked", relative)
-				}
-				file, err := os.Open(path)
-				if err != nil {
-					return err
-				}
-				asset.Digest, asset.Size, err = digest.Reader(file)
-				file.Close()
-				if err != nil {
-					return err
-				}
-				asset.Type = "file"
-			case mode.IsDir():
-				asset.Type = "directory"
-				asset.Digest = digest.Bytes(nil)
-			case mode&os.ModeSymlink != 0:
-				target, err := os.Readlink(path)
-				if err != nil {
-					return err
-				}
-				resolved := filepath.Clean(filepath.Join(filepath.Dir(path), target))
-				if !pathWithin(resolved, root) {
-					return fmt.Errorf("asset symlink %s escapes Blueprint directory", relative)
-				}
-				asset.Type, asset.Target = "symlink", filepath.ToSlash(target)
-				asset.Digest, asset.Size = digest.Bytes([]byte(asset.Target)), int64(len(asset.Target))
-			default:
-				return fmt.Errorf("asset %s has unsupported type %s", relative, mode.Type())
-			}
-			if existing, exists := assets[relative]; exists && existing != asset {
-				return fmt.Errorf("asset %s has conflicting manifests", relative)
-			}
-			assets[relative] = asset
-			return nil
-		})
+		err := inspectAssets(root, full, assets)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("inspect asset %q: %w", source, err))
 		}
 	}
+	return sortedAssets(assets), errors.Join(failures...)
+}
+
+// Inventory lists everything in a folder, whether or not a Blueprint names it, in
+// the form that environment_digest covers.
+func Inventory(root string) ([]Asset, error) {
+	assets := map[string]Asset{}
+	err := inspectAssets(root, root, assets)
+	delete(assets, ".")
+	return sortedAssets(assets), err
+}
+
+func sortedAssets(assets map[string]Asset) []Asset {
 	result := make([]Asset, 0, len(assets))
 	for _, asset := range assets {
 		result = append(result, asset)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
-	return result, errors.Join(failures...)
+	return result
+}
+
+// inspectAssets adds full, and everything in it, to assets.
+func inspectAssets(root, full string, assets map[string]Asset) error {
+	return filepath.WalkDir(full, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil || strings.HasPrefix(relative, "..") {
+			return fmt.Errorf("asset %s escapes Blueprint directory", path)
+		}
+		relative = filepath.ToSlash(relative)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode()
+		asset := Asset{Path: relative, Mode: uint32(mode.Perm())}
+		switch {
+		case mode.IsRegular():
+			if hardLinked(info) {
+				return fmt.Errorf("asset %s is hard-linked", relative)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			asset.Digest, asset.Size, err = digest.Reader(file)
+			file.Close()
+			if err != nil {
+				return err
+			}
+			asset.Type = "file"
+		case mode.IsDir():
+			asset.Type = "directory"
+			asset.Digest = digest.Bytes(nil)
+		case mode&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(path), target))
+			if !pathWithin(resolved, root) {
+				return fmt.Errorf("asset symlink %s escapes Blueprint directory", relative)
+			}
+			asset.Type, asset.Target = "symlink", filepath.ToSlash(target)
+			// A link's own permissions mean nothing. Linux always reports these, and
+			// macOS whatever the umask left, which would make it another environment.
+			asset.Mode = 0o777
+			asset.Digest, asset.Size = digest.Bytes([]byte(asset.Target)), int64(len(asset.Target))
+		default:
+			return fmt.Errorf("asset %s has unsupported type %s", relative, mode.Type())
+		}
+		if existing, exists := assets[relative]; exists && existing != asset {
+			return fmt.Errorf("asset %s has conflicting manifests", relative)
+		}
+		assets[relative] = asset
+		return nil
+	})
 }
 
 func hardLinked(info fs.FileInfo) bool {

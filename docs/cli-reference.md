@@ -71,6 +71,55 @@ interceptor environment inspect <directory> [--json]
 Checks that the directory still matches the version that was sealed. JSON
 output includes the lock record, parsed Blueprint, and warnings.
 
+## Fetch a Blueprint from the INTRUSIVE.AI console
+
+```sh
+interceptor pull \
+  --collection <name> \
+  --output <directory> \
+  [--version <n>] \
+  [--console-url <url>] \
+  [--console-api-key-env <variable> | --console-credential-id <id> --credential-config <file>]
+```
+
+Operator can store environment Blueprints in the INTRUSIVE.AI console. `pull`
+fetches one on the machine that will serve it, ready to be sealed:
+
+```sh
+export INTRUSIVE_CONSOLE_API_KEY=...    # a key made in the console
+interceptor pull --collection support-agent --output ./environment
+interceptor environment seal ./environment
+```
+
+It fetches the latest version, or the one that `--version` names, and prints the
+version, when it was stored and where it is. It sends no files to the console, and
+no other command contacts the console.
+
+**The key.** Make a key in the console with the starting point **Interceptor**. It
+can read Blueprints and nothing else. By default the key is read from
+`INTRUSIVE_CONSOLE_API_KEY`. `--console-api-key-env` names another variable, and
+`--console-credential-id` with `--credential-config` uses a
+[stored key](credential-stores.md#the-key-for-the-intrusiveai-console). The key itself
+is never an option, because other users of a machine can see those. It is sent only
+to `--console-url`, and a redirect is not followed.
+
+**The console.** `--console-url` defaults to `https://console.us.intrusive.ai`. It is
+an `https` address without a path. A proxy named by `HTTPS_PROXY` is used, and it
+cannot read the key.
+
+**The output.** `--output` is a new or empty folder, in a folder that exists. The
+Blueprint comes back with the bytes, links and permissions it was pushed with,
+whatever the umask, so it has the same `environment_digest`. Interceptor checks it
+against the fingerprint the console gives before it puts it in place, and a failure
+leaves nothing behind. Only you can open the folder, because a Blueprint holds the
+planted answers and the simulated users' credentials. `receipt.json` is Operator's
+record of how it made the Blueprint. It is not part of the environment.
+
+An archive is refused if it holds an absolute path, a path or link that leaves the
+folder, anything but files, folders and links, a file without the folder it is in,
+or more than 1 GiB or 20,000 files. The console's own message is shown for anything it
+refuses, with a request ID to quote to INTRUSIVE.AI.
+
 ## Credential checks
 
 `interceptor credentials check` requires `--live`, `--credential-config FILE`,

@@ -504,7 +504,8 @@ container path.
 Assets may be regular files, directories, or symlinks that resolve within the
 Blueprint. Hard links, escaping symlinks, special files, absolute sources, and
 `..` escapes are rejected. Asset paths, modes, sizes, targets, and contents are
-included in the seal.
+included in the seal. A symlink's own permissions are not, because they mean
+nothing and differ between macOS and Linux.
 
 ## Synthetic service capabilities
 
